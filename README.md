@@ -19,9 +19,6 @@ browser inside. You need Spotify Premium.
 - Lets you reorder the queue, and move playback to your phone or a speaker.
 - Starts and joins Jams.
 - Has a keyboard shortcut for almost everything (Settings lists them), a tray icon and song notifications.
-
-**In the next version:**
-
 - Effects and a 10-band equalizer that opens over any page (Windows).
 - Your own effects (Windows): save the equalizer as one or write a few lines of text, give it a key, and share it with a
   code.
@@ -64,7 +61,9 @@ The downloads are not signed, so your system warns you the first time:
 You can check a download against `SHA256SUMS.txt` on the
 [release page](https://github.com/fozenistaken/rustify/releases/latest), or [build it yourself](CONTRIBUTING.md).
 
-**Update:** 0.1.0 opens the download page. From the next version, press **Update** at the top of Rustify when it appears: it installs and reopens by itself, and keeps your settings and sign-in. On macOS the button opens the download page.
+**Update:** press **Update** at the top of Rustify when it appears. On Windows it installs and reopens by itself, and
+keeps your settings and sign-in. On macOS, and from 0.1.0, it opens the download page: install the new version over the
+old one.
 
 **Uninstall:** on Windows, use Settings > Apps. It also removes your settings and saved sign-ins. Spotify's player keeps
 its own folder, `%LOCALAPPDATA%\soloist`, which you can delete.
