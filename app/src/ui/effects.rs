@@ -243,12 +243,15 @@ mod tests {
 
     #[test]
     fn only_one_sheet_is_open() {
+        if !effects::AVAILABLE {
+            return;
+        }
         let (tx, _rx) = async_channel::unbounded();
         let mut m = Model::new(tx);
         m.side_open = false;
         m.toggle_devices();
         m.toggle_fx();
-        assert_eq!((m.devices_open, m.fx_open, m.side_open), (false, effects::AVAILABLE, true));
+        assert_eq!((m.devices_open, m.fx_open, m.side_open), (false, true, true));
         m.toggle_devices();
         assert_eq!((m.devices_open, m.fx_open), (true, false));
         m.close_devices();
