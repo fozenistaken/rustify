@@ -17,7 +17,8 @@ use crate::web_api::library::Card;
 
 const LIKED: &str = "spotify:user:me:collection";
 const TYPING: Duration = Duration::from_millis(300);
-const SHELVES: [(Shelf, &str); 3] = [(Shelf::Queue, "Queue"), (Shelf::Recent, "Recent"), (Shelf::Library, "Library")];
+pub(super) const SHELF_W: f32 = super::shell::SIDE_W - 40.;
+const SHELVES: [(Shelf, &str); 4] = [(Shelf::Queue, "Queue"), (Shelf::Recent, "Recent"), (Shelf::Library, "Library"), (Shelf::Sets, "Sets")];
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 enum Shelf {
@@ -25,6 +26,7 @@ enum Shelf {
     Queue,
     Recent,
     Library,
+    Sets,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -39,20 +41,26 @@ enum Line {
     List(Card),
 }
 
-pub(super) struct SongDrag(pub(super) Held);
+pub(super) struct SongDrag {
+    pub(super) song: Held,
+    pub(super) from: Option<usize>,
+}
 
 impl SongDrag {
     pub(super) fn ghost(&self, _: gpui::Point<gpui::Pixels>, _: &mut Window, cx: &mut gpui::App) -> Entity<DragGhost> {
-        let name = self.0.name.clone();
+        let name = self.song.name.clone();
         cx.new(|_| DragGhost(name.into()))
     }
 }
 
 pub(super) struct Crate {
     pub(super) search: Entity<TextInput>,
+    pub(super) name: Entity<TextInput>,
+    pub(super) named: Option<u64>,
+    pub(super) sure: bool,
     shelf: Shelf,
     page: Option<(Route, String)>,
-    from: f32,
+    pub(super) from: f32,
     typed: usize,
     list: ListState,
     listed: Option<Source>,
@@ -72,11 +80,21 @@ impl Crate {
                     this.load(song, cx);
                 }
             }
-            InputEvent::Step(_) => {}
+            InputEvent::Step(_) | InputEvent::Lines(_) | InputEvent::Join => {}
+        })
+        .detach();
+        let name = cx.new(|cx| TextInput::new("Name of the set", cx));
+        cx.subscribe(&name, |this, _, e: &InputEvent, cx| {
+            if let InputEvent::Changed(name) = e {
+                this.set_named(name, cx);
+            }
         })
         .detach();
         Self {
             search,
+            name,
+            named: None,
+            sure: false,
             shelf: Shelf::default(),
             page: None,
             from: 0.,
@@ -106,6 +124,7 @@ fn count(m: &Model, source: &Source) -> Option<usize> {
         Source::Shelf(Shelf::Queue) => Some(m.dj_queue().count()),
         Source::Shelf(Shelf::Recent) => m.home.as_ref().map(|h| h.recent.len()),
         Source::Shelf(Shelf::Library) => m.library.as_ref().map(|_| 1 + lists(m).count()),
+        Source::Shelf(Shelf::Sets) => Some(m.sets.all.len()),
         Source::Page(route) => m.pages.get(route).map(|p| p.tracks.len()),
     }
 }
@@ -115,7 +134,7 @@ fn song_at(m: &Model, source: &Source, i: usize) -> Option<Held> {
         Source::Found(_) => m.search.as_ref().and_then(|(_, r)| r.tracks.get(i)).map(Held::from),
         Source::Shelf(Shelf::Queue) => m.dj_queue().nth(i).cloned(),
         Source::Shelf(Shelf::Recent) => m.home.as_ref().and_then(|h| h.recent.get(i)).map(|r| Held::from(&r.track)),
-        Source::Shelf(Shelf::Library) => None,
+        Source::Shelf(Shelf::Library | Shelf::Sets) => None,
         Source::Page(route) => m.pages.get(route).and_then(|p| p.tracks.get(i)).map(Held::from),
     }
 }
@@ -229,6 +248,8 @@ impl Side {
         match source {
             Source::Found(_) => None,
             Source::Page(_) => {
+                let songs: Vec<Held> = (0..count(self.model.read(cx), source).unwrap_or(0)).filter_map(|i| song_at(self.model.read(cx), source, i)).collect();
+                let all = (!songs.is_empty()).then(|| self.add_all(songs, cx)).flatten();
                 let name = self.records.page.as_ref().map(|(_, name)| name.clone()).unwrap_or_default();
                 Some(
                     div()
@@ -244,6 +265,7 @@ impl Side {
                         .hover(|s| s.bg(theme::raised()))
                         .child(icon("back", 16., theme::text_2()))
                         .child(div().flex_1().min_w_0().child(label(name, 14., FontWeight::BOLD, theme::text())))
+                        .children(all)
                         .on_click(cx.listener(|this, _, _, cx| {
                             (this.records.page, this.records.from) = (None, -16.);
                             cx.notify();
@@ -268,7 +290,7 @@ impl Side {
                         (name.into(), pick)
                     })
                     .collect();
-                let row = pills("crate-shelves", items, now, 0., false, Some(super::shell::SIDE_W - 40.), window);
+                let row = pills("crate-shelves", items, now, 0., false, Some(SHELF_W), window);
                 Some(div().p(px(4.)).rounded_full().bg(theme::card()).child(row).into_any_element())
             }
         }
@@ -315,7 +337,8 @@ impl Side {
             .when(next, |d| d.child(keycap(super::dj_keys::key_name(&super::dj_keys::key_of(&m.prefs, super::dj_keys::Act::Load)))));
         match line {
             Line::Song(song) => row
-                .on_drag(SongDrag(song.clone()), SongDrag::ghost)
+                .children(self.add_button(i, &song, cx))
+                .on_drag(SongDrag { song: song.clone(), from: None }, SongDrag::ghost)
                 .on_click(cx.listener(move |this, _, _, cx| this.load(song.clone(), cx)))
                 .into_any_element(),
             Line::List(card) => row.on_click(cx.listener(move |this, _, _, cx| this.open_list(&card, cx))).into_any_element(),
@@ -330,9 +353,11 @@ impl Side {
             (Source::Page(route), None) => m.page_errors.get(route).cloned(),
             (Source::Found(_), Some(0)) => Some("No songs found".to_owned()),
             (Source::Shelf(Shelf::Queue), Some(0)) => Some("The queue is empty".to_owned()),
+            (Source::Shelf(Shelf::Sets), _) => None,
             (_, Some(0)) => Some("No songs here".to_owned()),
             _ => None,
         };
+        let sets = source == Source::Shelf(Shelf::Sets);
         self.list_crate(&source, found.unwrap_or(0));
         let head = self.crate_head(&source, window, cx);
         let typed = !self.records.search.read(cx).text().is_empty();
@@ -347,8 +372,9 @@ impl Side {
             .children(empty.map(|text| div().absolute().top(px(24.)).left_0().right_0().flex().justify_center().child(label(text, 14., FontWeight::NORMAL, theme::text_2()))));
         let place = SharedString::from(match &source {
             Source::Found(_) => "crate-found".to_owned(),
-            other => format!("crate-{other:?}"),
+            other => format!("crate-{other:?}-{:?}", sets.then(|| self.model.read(cx).sets.open)),
         });
+        let body = if sets { div().flex_1().min_h_0().child(self.sets_body(window, cx)) } else { body };
         div()
             .w(px(super::shell::SIDE_W))
             .h_full()

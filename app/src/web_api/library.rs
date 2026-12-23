@@ -827,6 +827,11 @@ impl WebApi {
         self.get(&format!("/me/top/{kind}"), &[("limit", limit), ("time_range", "short_term")]).await
     }
 
+    pub async fn track(&self, id: &str) -> Result<Track> {
+        let v: RTrack = self.get(&format!("/tracks/{id}"), &[]).await?;
+        v.lean(None).ok_or_else(|| anyhow::anyhow!("no such song"))
+    }
+
     pub async fn search(&self, q: &str) -> Result<SearchResults> {
         let types = "track,artist,album,playlist,show,audiobook";
         let v: RSearch = self.get("/search", &[("q", q), ("type", types), ("limit", "10")]).await?;

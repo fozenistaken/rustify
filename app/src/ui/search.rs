@@ -365,7 +365,7 @@ impl Shell {
             Item::Track(t) if self.at_booth(cx) => {
                 let focus = self.search.read(cx).focus_handle(cx);
                 row.on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&focus, cx))
-                    .on_drag(SongDrag(Held::from(t)), SongDrag::ghost)
+                    .on_drag(SongDrag { song: Held::from(t), from: None }, SongDrag::ghost)
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_search(picked.clone(), false, cx)))
             }
             _ => row.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.pick_search(picked.clone(), false, cx))),

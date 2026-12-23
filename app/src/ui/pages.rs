@@ -139,7 +139,6 @@ impl Shell {
             Route::Search(q) => (self.search_page(&q, window, cx), true),
             Route::Settings => (self.settings_page(cx), true),
             Route::Profile => (self.profile_page(cx), true),
-            Route::Equalizer => (self.equalizer_page(window, cx), false),
             Route::Dj => (self.dj_page(window, cx), false),
             Route::Artist(_) => (self.artist_page(&route, cx), true),
             r => (self.track_page(&r, window, cx), false),

@@ -7,9 +7,10 @@ use crate::player::Command;
 use crate::{cache, jam, setup};
 use crate::web_api::WebApi;
 use crate::web_api::player::{Device, Remote};
-use crate::web_api::library::{Home, Library, Me, PageData, PlaylistChanges, Profile, SearchResults};
+use crate::web_api::library::{Home, Library, Me, PageData, PlaylistChanges, Profile, SearchResults, Track};
 
 const REMOTE_POLL_SECS: u64 = 3;
+const SONG_GAP: std::time::Duration = std::time::Duration::from_millis(300);
 const IDLE_POLL_SECS: u64 = 30;
 const BACKGROUND_POLL_SECS: u64 = 60;
 
@@ -26,6 +27,7 @@ pub enum Request {
     LoadPage(Route),
     LoadHome,
     Search(String),
+    NameSongs(Vec<String>),
     PlayIn { context: Option<String>, uris: Vec<String>, track: String, here: bool },
     Remote(Command),
     LoadDevices,
@@ -59,6 +61,7 @@ pub enum Msg {
     Home(Home),
     HomeFailed(String),
     Search(String, SearchResults),
+    Song(String, Track),
     Notice(String),
     Created { uri: String, name: String, added: Vec<String> },
     DeleteFailed(String),
@@ -319,6 +322,23 @@ async fn web(api: WebApi, req: Request, out: async_channel::Sender<Msg>) {
                 let _ = out.send(Msg::Search(q, r)).await;
             }
         }
+        Request::NameSongs(uris) => {
+            for uri in uris {
+                let Some(id) = uri.strip_prefix("spotify:track:") else { continue };
+                let key = cache::song_key(id);
+                let known = cache::load::<Track>(&key, cache::SONG_AGE).filter(|c| c.fresh).map(|c| c.data);
+                let song = match known {
+                    Some(song) => song,
+                    None => {
+                        let Ok(song) = api.track(id).await else { continue };
+                        cache::save(&key, &song);
+                        tokio::time::sleep(SONG_GAP).await;
+                        song
+                    }
+                };
+                let _ = out.send(Msg::Song(uri, song)).await;
+            }
+        }
         Request::LoadPage(route) => {
             let key = cache::page_key(&route);
             let cached = key.as_deref().and_then(|k| cache::load::<PageData>(k, cache::PAGE_AGE));
@@ -342,7 +362,7 @@ async fn web(api: WebApi, req: Request, out: async_channel::Sender<Msg>) {
                 Route::Album(id) => api.album(id, sink).await,
                 Route::Show(id) => api.show(id, sink).await,
                 Route::Artist(id) => api.artist(id).await.map(sink),
-                Route::Home | Route::Search(_) | Route::Settings | Route::Profile | Route::Equalizer | Route::Dj => Ok(()),
+                Route::Home | Route::Search(_) | Route::Settings | Route::Profile | Route::Dj => Ok(()),
             };
             match res {
                 Ok(()) => {

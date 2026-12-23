@@ -19,7 +19,9 @@ pub struct Dj {
     pub crate_songs: Vec<Held>,
     load: Option<Load>,
     passing: bool,
-    sent: Option<Instant>,
+    pub(super) sent: Option<Instant>,
+    pub(super) start: Option<f32>,
+    pub(super) failed: bool,
     stale: Option<String>,
     later: Option<(Instant, Held)>,
     fed: usize,
@@ -34,6 +36,7 @@ pub struct Dj {
 struct Place {
     uri: String,
     ms: f64,
+    first: bool,
 }
 
 impl Dj {
@@ -44,7 +47,7 @@ impl Dj {
 
     fn keep_place(&mut self, now: Option<Place>) {
         if self.coming_back.is_none() {
-            let unheard = self.songs[self.fed].as_ref().map(|s| Place { uri: s.uri.clone(), ms: 0. });
+            let unheard = self.songs[self.fed].as_ref().map(|s| Place { uri: s.uri.clone(), ms: 0., first: false });
             self.places[self.fed] = if self.sent.is_some() { unheard } else { now };
         }
         (self.fed, self.coming_back) = (view().map_or(0, |v| v.live), None);
@@ -91,12 +94,15 @@ impl Model {
             }
             self.close_devices();
             self.close_fx();
+            self.close_pull();
             self.dj = Some(Dj {
                 songs: [self.playback.item.as_ref().map(held), None],
                 crate_songs: Vec::new(),
                 load: None,
                 passing: false,
                 sent: None,
+                start: None,
+                failed: false,
                 stale: None,
                 later: None,
                 fed: 0,
@@ -144,6 +150,7 @@ impl Model {
     }
 
     pub fn end_dj(&mut self) {
+        self.leave_sets();
         effects::open_booth(None);
         let Some(dj) = self.dj.take() else { return };
         if dj.left_the_playlist {
@@ -165,21 +172,33 @@ impl Model {
     }
 
     pub(super) fn dj_load(&mut self, deck: usize, song: Option<Held>, load: Load) {
-        let Some(dj) = &mut self.dj else { return };
-        dj.songs[deck] = song;
-        dj.stale = self.playback.item.as_ref().map(|i| i.uri.clone());
-        (dj.load, dj.later) = (Some(load), None);
-        effects::booth(|b| b.cue(deck, false));
+        if self.dj.is_none() {
+            return;
+        }
+        self.touch_decks();
+        self.put_on(deck, song, load);
         if *self.history.current() != Route::Dj {
             self.go_to = Some(Route::Dj);
         }
     }
 
-    pub(super) fn load_song(&mut self, song: Held, deck: Option<usize>) {
+    pub(super) fn put_on(&mut self, deck: usize, song: Option<Held>, load: Load) {
         let Some(dj) = &mut self.dj else { return };
-        dj.crate_songs.retain(|s| s.uri != song.uri);
+        dj.songs[deck] = song;
+        dj.stale = self.playback.item.as_ref().map(|i| i.uri.clone());
+        (dj.load, dj.later, dj.start, dj.failed) = (Some(load), None, None, false);
+        effects::booth(|b| b.cue(deck, false));
+    }
+
+    pub(super) fn load_song(&mut self, song: Held, deck: Option<usize>) {
+        let load = self.how_to_load(&song);
+        self.dj_load(deck.unwrap_or_else(free_deck), Some(song), load);
+    }
+
+    pub(super) fn how_to_load(&mut self, song: &Held) -> Load {
+        self.dj.iter_mut().for_each(|d| d.crate_songs.retain(|s| s.uri != song.uri));
         let uri = song.uri.clone();
-        self.dj_load(deck.unwrap_or_else(free_deck), Some(song), Box::new(move |m| {
+        Box::new(move |m| {
             if let Some(index) = m.held.items().iter().position(|h| h.uri == uri) {
                 m.held.move_item(index, 0);
                 m.jump_held(0);
@@ -188,7 +207,7 @@ impl Model {
             } else {
                 m.play_in(None, vec![uri.clone()], uri);
             }
-        }));
+        })
     }
 
     pub(super) fn load_next(&mut self) {
@@ -227,15 +246,20 @@ impl Model {
             Command::SetVolume { volume } => {
                 effects::booth(|b| b.set_volume(volume));
             }
-            Command::Seek { .. } => {
+            Command::Seek { position_ms } => {
+                self.touch_decks();
                 let Some(dj) = &mut self.dj else { return };
                 dj.stale = None;
-                dj.load = Some(Box::new(move |m| m.send_raw([c])));
+                dj.load = Some(Box::new(move |m| {
+                    effects::booth(|b| b.begins_at(b.view().live, position_ms as f32 / 1000.));
+                    m.send_raw([c]);
+                }));
                 effects::booth(|b| {
                     let v = b.view();
                     b.cue(v.live, v.decks[v.live].playing);
                 });
             }
+            Command::SkipNext if self.next_in_set() => {}
             Command::SkipPrev | Command::SkipNext | Command::Play { uri: Some(_) } => {
                 self.dj_takes(None, move |m| m.send_raw([c]));
             }
@@ -245,9 +269,11 @@ impl Model {
 
     pub fn toggle_play(&mut self) {
         if self.dj.is_some() {
+            let in_set = self.sets.play.is_some();
             effects::booth(|b| {
                 let v = b.view();
-                b.set_play(v.live, !v.decks[v.live].playing);
+                let deck = if in_set { usize::from(v.fade >= 0.5) } else { v.live };
+                b.set_play(deck, !v.decks[deck].playing);
             });
             return;
         }
@@ -329,6 +355,11 @@ impl Model {
                 }
                 if let Some(d) = &mut self.dj {
                     d.passing = false;
+                    let live = view().map_or(0, |v| v.live);
+                    if let (Some(from), Some(song)) = (d.start.take(), &d.songs[live]) {
+                        let ms = effects::booth(|b| b.comes_from(live, from)).unwrap_or(0.);
+                        d.coming_back = Some(Place { uri: song.uri.clone(), ms, first: true });
+                    }
                 }
             }
             Some(Want::Close { lead_ms, play }) => {
@@ -348,8 +379,13 @@ impl Model {
         let now = self.playback.uri();
         let arrived = |d: &Dj| d.sent.is_some_and(|t| d.stale.as_deref() != now || t.elapsed() > GIVE_UP);
         if self.dj.as_ref().is_some_and(arrived) {
+            let asked = |d: &Dj| d.songs[view().map_or(0, |v| v.live)].as_ref().map(|s| s.uri.clone());
+            let failed = |d: &Dj| d.stale.is_some() && d.stale.as_deref() == self.playback.uri() && d.stale != asked(d);
+            let failed = self.dj.as_ref().is_some_and(failed);
+            self.dj.iter_mut().for_each(|d| d.failed = failed);
             match self.dj.as_ref().and_then(|d| d.coming_back.as_ref()) {
-                Some(p) if self.playback.uri() != Some(p.uri.as_str()) => self.fetch(),
+                Some(p) if p.first && failed => self.dj.iter_mut().for_each(|d| (d.sent, d.coming_back) = (None, None)),
+                Some(p) if !p.first && self.playback.uri() != Some(p.uri.as_str()) => self.fetch(),
                 Some(_) => {
                     effects::booth(Booth::fetched);
                     self.dj.iter_mut().for_each(|d| d.sent = None);
@@ -367,7 +403,7 @@ impl Model {
     }
 
     fn place(&self) -> Option<Place> {
-        self.playback.uri().map(|uri| Place { uri: uri.to_owned(), ms: self.playback.position_at(now_ms()) })
+        self.playback.uri().map(|uri| Place { uri: uri.to_owned(), ms: self.playback.position_at(now_ms()), first: false })
     }
 
     fn fetch(&mut self) {
@@ -407,7 +443,8 @@ impl Model {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    pub static BOOTH: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use super::*;
     use crate::backend::Request;
     use crate::backend::Msg;
@@ -428,6 +465,7 @@ mod tests {
         if !effects::AVAILABLE {
             return;
         }
+        let _one = BOOTH.lock().unwrap_or_else(|e| e.into_inner());
         let (tx, rx) = async_channel::unbounded();
         let model = cx.new(|_| Model::new(tx));
         let sent = || -> Vec<Command> {

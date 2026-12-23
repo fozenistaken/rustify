@@ -22,11 +22,16 @@ browser inside. You need Spotify Premium.
 
 **In the next version:**
 
-- Effects and a 10-band equalizer (Windows).
+- Effects and a 10-band equalizer that opens over any page (Windows).
+- Your own effects (Windows): save the equalizer as one or write a few lines of text, give it a key, and share it with a
+  code.
 - A small player that stays on top of other windows and opens when you point at it.
-- DJ decks (Windows): beat matching, loops, cue points, scratching, and keys you can change. They are off until you turn
-  them on in Settings, because Spotify's [developer policy](https://developer.spotify.com/policy) does not allow apps to
-  mix songs. Use them at your own risk.
+- DJ decks (Windows): beat matching, loops, cue points, scratching, beat jumps, high, mid and low, a second output for
+  headphones, MIDI controllers, and keys you can change. They are off until you turn them on in Settings, because
+  Spotify's [developer policy](https://developer.spotify.com/policy) does not allow apps to mix songs. Use them at your
+  own risk.
+- DJ sets (Windows): put songs in a list and Rustify mixes them. Leave it on Auto, pick each transition, draw it, or write
+  it. Record a mix and play it again. A set is shared with a code you copy and paste.
 - Updates with one click.
 
 There are no lyrics yet, and search shows at most 10 results of each kind, which is Spotify's limit for personal apps.

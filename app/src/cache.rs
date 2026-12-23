@@ -15,6 +15,7 @@ pub const LIBRARY_AGE: Duration = Duration::from_secs(30 * 60);
 pub const HOME_AGE: Duration = Duration::from_secs(10 * 60);
 pub const PAGE_AGE: Duration = Duration::from_secs(3600);
 pub const PROFILE_AGE: Duration = Duration::from_secs(24 * 3600);
+pub const SONG_AGE: Duration = Duration::from_secs(90 * 24 * 3600);
 pub const ME: &str = "me";
 pub const LIBRARY: &str = "library";
 pub const HOME: &str = "home";
@@ -125,13 +126,21 @@ pub fn page_key(route: &Route) -> Option<String> {
         Route::Album(id) => ("album", id.as_str()),
         Route::Artist(id) => ("artist", id.as_str()),
         Route::Show(id) => ("show", id.as_str()),
-        Route::Home | Route::Search(_) | Route::Settings | Route::Profile | Route::Equalizer | Route::Dj => return None,
+        Route::Home | Route::Search(_) | Route::Settings | Route::Profile | Route::Dj => return None,
     };
     Some(format!("page-{kind}-{id}"))
 }
 
 pub fn members_key(playlist_id: &str) -> String {
     format!("members-{playlist_id}")
+}
+
+pub fn song_key(id: &str) -> String {
+    format!("song-{id}")
+}
+
+pub fn heard_key(uri: &str) -> String {
+    format!("heard-{uri}")
 }
 
 pub fn load<T: DeserializeOwned>(key: &str, max_age: Duration) -> Option<Cached<T>> {

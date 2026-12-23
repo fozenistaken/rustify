@@ -2,16 +2,16 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{Bounds, Context, FontWeight, IntoElement, MouseButton, ParentElement, Pixels, Point, Styled, div, prelude::*, relative};
+use gpui::{AnyElement, Bounds, Context, FontWeight, IntoElement, MouseButton, ParentElement, Pixels, Point, Styled, div, prelude::*, relative};
 
 use super::dj_keys::Act;
 use super::player_bar::{fraction, measure};
+use super::pull::Pull;
 use super::shell::Shell;
 use super::side::{DEV_HEAD, DEV_PAD, Side, rail_button};
 use super::zoom::px;
 use super::{Model, label, theme};
 use crate::effects::{self, dsp::Pad};
-use crate::nav::Route;
 
 const PAD_H: f32 = 48.;
 const PAD_GAP: f32 = 8.;
@@ -19,7 +19,16 @@ const PART_GAP: f32 = 18.;
 const FILTER_H: f32 = 20.;
 const KNOB: f32 = 12.;
 const TAP: Duration = Duration::from_millis(250);
-pub(super) const VISIBLE: f32 = 2. * DEV_PAD + DEV_HEAD + 2. * PAD_H + PAD_GAP + PART_GAP + FILTER_H;
+const VISIBLE: f32 = 2. * DEV_PAD + DEV_HEAD + 2. * PAD_H + PAD_GAP + PART_GAP + FILTER_H;
+const ROWS_MOST: usize = 3;
+
+fn made_h(m: &Model) -> f32 {
+    (m.made.len() / 3 + 1).min(ROWS_MOST) as f32 * (PAD_H + PAD_GAP)
+}
+
+pub(super) fn visible(m: &Model) -> f32 {
+    VISIBLE + made_h(m)
+}
 
 #[derive(Default)]
 pub(super) struct Controls {
@@ -27,7 +36,7 @@ pub(super) struct Controls {
     pub(super) dragging: bool,
 }
 
-pub(super) type Held = [Option<(Instant, bool)>; 6];
+pub(super) type Held = Vec<(Act, Instant, bool)>;
 
 pub(super) fn filter_at(fraction: f32) -> f32 {
     let v = fraction * 2. - 1.;
@@ -35,7 +44,10 @@ pub(super) fn filter_at(fraction: f32) -> f32 {
 }
 
 pub(super) fn two_way(id: impl Into<gpui::ElementId>, cell: &Rc<Cell<Bounds<Pixels>>>, v: f32) -> gpui::Stateful<gpui::Div> {
-    let at = (v + 1.) / 2.;
+    slide(id, cell, (v + 1.) / 2., 0.5)
+}
+
+pub(super) fn slide(id: impl Into<gpui::ElementId>, cell: &Rc<Cell<Bounds<Pixels>>>, at: f32, rest: f32) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .relative()
@@ -47,7 +59,7 @@ pub(super) fn two_way(id: impl Into<gpui::ElementId>, cell: &Rc<Cell<Bounds<Pixe
         .child(measure(cell))
         .child(
             div().relative().w_full().h(px(4.)).rounded(px(2.)).bg(theme::track()).child(
-                div().absolute().h_full().left(relative(at.min(0.5))).w(relative((at - 0.5).abs())).rounded(px(2.)).bg(theme::accent()),
+                div().absolute().h_full().left(relative(at.min(rest))).w(relative((at - rest).abs())).rounded(px(2.)).bg(theme::accent()),
             ),
         )
         .child(
@@ -57,15 +69,16 @@ pub(super) fn two_way(id: impl Into<gpui::ElementId>, cell: &Rc<Cell<Bounds<Pixe
                 .ml(px(-KNOB / 2.))
                 .size(px(KNOB))
                 .rounded_full()
-                .bg(if v == 0. { theme::text() } else { theme::accent() }),
+                .bg(if at == rest { theme::text() } else { theme::accent() }),
         )
 }
 
 impl Model {
     pub fn fx_changed(&mut self) {
         self.fx.eq = if self.prefs.eq_off { Default::default() } else { self.prefs.eq };
-        effects::set(self.fx);
-        effects::arm(self.fx_open || self.fx.active() || self.dj.is_some() || *self.history.current() == Route::Equalizer);
+        let params = self.fx.with(self.made.iter().filter(|m| m.on).filter_map(|m| m.effect.clone().ok()));
+        effects::set(params);
+        effects::arm(self.fx_open || params.active() || self.dj.is_some() || self.pull.is_some());
     }
 
     pub fn toggle_fx(&mut self) {
@@ -86,50 +99,71 @@ impl Model {
         }
     }
 
-    pub fn set_pad(&mut self, pad: usize, on: bool) {
-        self.fx.pads[pad] = on;
+    pub(super) fn effect_on(&self, act: Act) -> bool {
+        match act {
+            Act::Pad(pad) => self.fx.pads[pad],
+            Act::Made(id) => self.effect(id).is_some_and(|m| m.on),
+            _ => false,
+        }
+    }
+
+    pub(super) fn set_effect(&mut self, act: Act, on: bool) {
+        match act {
+            Act::Pad(pad) => self.fx.pads[pad] = on,
+            Act::Made(id) => self.made.iter_mut().filter(|m| m.id == id).for_each(|m| m.on = on),
+            _ => {}
+        }
         self.fx_changed();
     }
 }
 
 impl Shell {
-    fn pad_key(&self, key: &str, cx: &Context<Self>) -> Option<usize> {
-        let digit = || key.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|n| *n < Pad::ALL.len());
-        match self.deck_act(key, cx) {
-            Some(Act::Pad(pad)) => Some(pad),
-            Some(_) => None,
-            None => digit().filter(|_| self.model.read(cx).fx_open),
+    fn pad_key(&self, key: &str, cx: &Context<Self>) -> Option<Act> {
+        let m = self.model.read(cx);
+        let effect = |act: &Act| matches!(act, Act::Pad(_) | Act::Made(_));
+        if self.at_booth(cx) {
+            return self.deck_act(key, cx).filter(effect);
         }
+        let digit = key.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|n| *n < Pad::ALL.len());
+        digit.map(Act::Pad).or_else(|| super::dj_keys::act_of(&m.prefs, key).filter(|a| matches!(a, Act::Made(_)))).filter(|_| m.fx_open)
     }
 
     pub(super) fn pad_down(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let Some(pad) = self.pad_key(key, cx) else { return false };
-        let was = self.model.read(cx).fx.pads[pad];
-        self.pads_held[pad] = Some((Instant::now(), was));
-        self.set_pad(pad, !was, cx);
+        self.hold_effect(pad, cx);
         true
     }
 
+    pub(super) fn hold_effect(&mut self, pad: Act, cx: &mut Context<Self>) {
+        let was = self.model.read(cx).effect_on(pad);
+        self.pads_held.push((pad, Instant::now(), was));
+        self.press_effect(pad, !was, cx);
+    }
+
     pub(super) fn pad_up(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(pad) = self.pad_key(key, cx) else { return };
-        if let Some((since, was)) = self.pads_held.get_mut(pad).and_then(Option::take)
+        if let Some(pad) = self.pad_key(key, cx) {
+            self.let_effect_go(pad, cx);
+        }
+    }
+
+    pub(super) fn let_effect_go(&mut self, pad: Act, cx: &mut Context<Self>) {
+        let held = self.pads_held.iter().position(|(act, ..)| *act == pad).map(|i| self.pads_held.remove(i));
+        if let Some((_, since, was)) = held
             && since.elapsed() > TAP
         {
-            self.set_pad(pad, was, cx);
+            self.press_effect(pad, was, cx);
         }
     }
 
     pub(super) fn release_pads(&mut self, cx: &mut Context<Self>) {
-        for pad in 0..self.pads_held.len() {
-            if let Some((_, was)) = self.pads_held[pad].take() {
-                self.set_pad(pad, was, cx);
-            }
+        for (pad, _, was) in std::mem::take(&mut self.pads_held) {
+            self.press_effect(pad, was, cx);
         }
     }
 
-    fn set_pad(&mut self, pad: usize, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn press_effect(&mut self, act: Act, on: bool, cx: &mut Context<Self>) {
         self.model.update(cx, |m, cx| {
-            m.set_pad(pad, on);
+            m.set_effect(act, on);
             cx.notify();
         });
     }
@@ -151,36 +185,78 @@ impl Side {
 
     fn pads(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
-        let (fx, keys) = (m.fx, !m.prefs.hide_shortcuts);
-        let row = |from: usize, cx: &mut Context<Self>| {
-            div().flex().gap(px(PAD_GAP)).children(Pad::ALL.into_iter().enumerate().skip(from).take(3).map(|(i, pad)| {
-                let on = fx.on(pad);
-                div()
-                    .id(("fx-pad", i))
-                    .flex_1()
-                    .h(px(PAD_H))
-                    .rounded(px(12.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .bg(if on { theme::accent() } else { theme::selected() })
-                    .when(!on, |d| d.hover(|s| s.bg(theme::track())))
-                    .child(label(pad.name(), 12., FontWeight::SEMIBOLD, if on { theme::on_accent() } else { theme::text() }))
-                    .when(keys, |d| d.child(label((i + 1).to_string(), 11., FontWeight::SEMIBOLD, if on { theme::on_accent() } else { theme::text_3() })))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+        let made_h = made_h(m);
+        let standard = Pad::ALL.into_iter().enumerate().map(|(i, pad)| (Act::Pad(i), pad.name().to_owned(), (i + 1).to_string(), true));
+        let made = m.made.iter().map(|e| {
+            let act = Act::Made(e.id);
+            (act, e.name().to_owned(), super::dj_keys::key_name(&super::dj_keys::key_of(&m.prefs, act)).to_string(), e.effect.is_ok())
+        });
+        let keys = !m.prefs.hide_shortcuts;
+        let mut tiles: Vec<AnyElement> = standard.chain(made).map(|(act, name, key, works)| {
+            let on = works && m.effect_on(act);
+            let ink = if on { theme::on_accent() } else if works { theme::text() } else { theme::danger_text() };
+            let edit = if let Act::Made(id) = act { Some(id) } else { None };
+            tile(act)
+                .bg(if on { theme::accent() } else { theme::selected() })
+                .when(!on, |d| d.hover(|s| s.bg(theme::track())))
+                .child(label(name.clone(), if name.chars().count() > 11 { 10. } else { 12. }, FontWeight::SEMIBOLD, ink).text_center().line_height(relative(1.1)))
+                .when(keys && !key.is_empty(), |d| d.child(label(key, 11., FontWeight::SEMIBOLD, if on { theme::on_accent() } else { theme::text_3() })))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                    this.model.update(cx, |m, cx| {
+                        match edit.filter(|_| !works) {
+                            Some(id) => m.toggle_pull(Pull::Effect(id)),
+                            None => m.set_effect(act, !m.effect_on(act)),
+                        }
+                        cx.notify();
+                    })
+                }))
+                .children(edit.map(|id| {
+                    div()
+                        .id(("fx-edit", id))
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .p(px(5.))
+                        .rounded(px(12.))
+                        .hover(|s| s.bg(gpui::rgba(0xffffff29)))
+                        .tooltip(super::tip("Change this effect"))
+                        .child(super::icon("edit", 10., ink))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
                             this.model.update(cx, |m, cx| {
-                                m.set_pad(i, !m.fx.pads[i]);
+                                m.toggle_pull(Pull::Effect(id));
                                 cx.notify();
                             })
-                        }),
-                    )
-            }))
-        };
-        div().flex().flex_col().gap(px(PAD_GAP)).child(row(0, cx)).child(row(3, cx))
+                        }))
+                }))
+                .into_any_element()
+        }).collect();
+        let mut made = tiles.split_off(Pad::ALL.len());
+        made.push(
+            tile(Act::Load)
+                .bg(theme::card())
+                .hover(|s| s.bg(theme::selected()))
+                .child(super::icon("plus", 14., theme::text_2()))
+                .child(label("New", 11., FontWeight::SEMIBOLD, theme::text_2()))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    let copied = cx.read_from_clipboard().and_then(|c| c.text()).and_then(|t| crate::made::read_code(&t));
+                    this.model.update(cx, |m, cx| {
+                        match copied.filter(|(_, text)| !m.made.iter().any(|e| e.text == *text)) {
+                            Some((name, text)) => m.add_effect(&name, &text, true),
+                            None => m.new_effect(),
+                        }
+                        cx.notify();
+                    })
+                }))
+                .into_any_element(),
+        );
+        let grid = |tiles: Vec<AnyElement>| div().flex().flex_wrap().gap(px(PAD_GAP)).children(tiles);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(PAD_GAP))
+            .child(grid(tiles))
+            .child(div().id("fx-made").h(px(made_h - PAD_GAP)).overflow_y_scroll().child(grid(made)))
     }
 
     fn filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -228,8 +304,23 @@ impl Side {
             .child(self.pads(cx))
             .child(div().h(px(PART_GAP)).flex_none())
             .child(self.filter(cx));
-        super::library::rising("side-fx-h", open, VISIBLE, body)
+        super::library::rising("side-fx-h", open, visible(self.model.read(cx)), body)
     }
+}
+
+fn tile(act: Act) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(gpui::SharedString::from(format!("fx-{act:?}")))
+        .relative()
+        .w(px((super::shell::SIDE_W - 2. * DEV_PAD - 2. * PAD_GAP) / 3. - 0.01))
+        .h(px(PAD_H))
+        .px(px(6.))
+        .rounded(px(12.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
 }
 
 #[cfg(test)]

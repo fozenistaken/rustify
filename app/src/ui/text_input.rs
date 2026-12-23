@@ -46,6 +46,8 @@ pub enum InputEvent {
     Changed(String),
     Submit(String),
     Step(isize),
+    Lines(String),
+    Join,
 }
 
 pub struct TextInput {
@@ -60,6 +62,7 @@ pub struct TextInput {
     scroll: Pixels,
     is_selecting: bool,
     masked: bool,
+    in_lines: bool,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -78,7 +81,28 @@ impl TextInput {
             scroll: Pixels::ZERO,
             is_selecting: false,
             masked: false,
+            in_lines: false,
         }
+    }
+
+    pub fn in_lines(mut self) -> Self {
+        self.in_lines = true;
+        self
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor_offset()
+    }
+
+    pub fn put_cursor(&mut self, at: usize, cx: &mut Context<Self>) {
+        let at = if at >= self.content.len() { self.content.len() } else { self.previous_boundary(at + 1) };
+        (self.selected_range, self.selection_reversed) = (at..at, false);
+        cx.notify();
+    }
+
+    fn lines(&self, middle: &str, cx: &mut Context<Self>) {
+        let (before, after) = (&self.content[..self.selected_range.start], &self.content[self.selected_range.end..]);
+        cx.emit(InputEvent::Lines(format!("{before}{middle}{after}")));
     }
 
     pub fn masked(mut self) -> Self {
@@ -153,7 +177,11 @@ impl TextInput {
     }
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(InputEvent::Submit(self.content.to_string()));
+        if self.in_lines {
+            self.lines("\n", cx);
+        } else {
+            cx.emit(InputEvent::Submit(self.content.to_string()));
+        }
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
@@ -165,7 +193,7 @@ impl TextInput {
     }
 
     pub fn clear(&mut self, _: &Clear, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.content.is_empty() {
+        if !self.content.is_empty() && !self.in_lines {
             self.content = "".into();
             self.selected_range = 0..0;
             self.marked_range = None;
@@ -180,6 +208,9 @@ impl TextInput {
         if self.selected_range.is_empty() {
             let prev = self.previous_boundary(self.cursor_offset());
             if self.cursor_offset() == prev {
+                if self.in_lines {
+                    cx.emit(InputEvent::Join);
+                }
                 return;
             }
             self.select_to(prev, window, cx)
@@ -220,6 +251,10 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            if self.in_lines && text.contains('\n') {
+                self.lines(&text, cx);
+                return;
+            }
             self.replace_text_in_range(None, &text.replace('\n', " "), window, cx);
         }
     }

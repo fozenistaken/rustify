@@ -192,6 +192,9 @@ pub struct Shell {
     pub(super) inputs: super::setup::Inputs,
     pub(super) pads_held: super::effects::Held,
     pub(super) equalizer: super::equalizer::Equalizer,
+    pub(super) pulled: super::pull::Pulled,
+    pub(super) timeline: super::dj_mix::Timeline,
+    pub(super) lines: Entity<super::text_lines::TextLines>,
     pub(super) desk: super::dj_page::Desk,
 }
 
@@ -235,6 +238,9 @@ impl Shell {
         .detach();
         model.update(cx, |m, _| {
             m.refresh_setup();
+            m.look_at_effects();
+            m.read_sets();
+            crate::effects::set_phones(m.prefs.dj_phones.clone());
             m.fx_changed();
         });
         super::zoom::set(model.read(cx).prefs.zoom());
@@ -286,6 +292,9 @@ impl Shell {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let tick = |m: &mut Model, cx: &mut Context<Model>| {
                     m.feed_queue();
+                    if (m.fx_open || m.dj.is_some() || m.pull.is_some()) && m.look_at_effects() {
+                        cx.notify();
+                    }
                     if m.open_step().is_some() {
                         m.refresh_setup();
                         cx.notify();
@@ -301,7 +310,11 @@ impl Shell {
             loop {
                 cx.background_executor().timer(SPECTRUM_FRAME).await;
                 let drawn = this.update(cx, |this: &mut Self, cx| {
-                    this.model.update(cx, |m, cx| m.dj_tick(cx));
+                    this.hear_controllers(cx);
+                    this.model.update(cx, |m, cx| {
+                        m.dj_tick(cx);
+                        m.set_tick(cx);
+                    });
                     if this.spectrum_moves(cx) {
                         cx.notify();
                     }
@@ -336,6 +349,8 @@ impl Shell {
         let search = cx.new(|cx| TextInput::new("What do you want to play?", cx));
         let filter = cx.new(|cx| TextInput::new("Find in this list", cx));
         let lib_search = cx.new(|cx| TextInput::new("Search in Your Library", cx));
+        let lines = cx.new(|_| super::text_lines::TextLines::new());
+        cx.subscribe(&lines, |this, _, _: &super::text_lines::Typed, cx| this.lines_typed(cx)).detach();
         let add_search = cx.new(|cx| TextInput::new("Find a playlist", cx));
         cx.subscribe(&add_search, |_, _, _: &InputEvent, cx| cx.notify()).detach();
         cx.subscribe(&lib_search, |_, _, _: &InputEvent, cx| cx.notify()).detach();
@@ -345,7 +360,7 @@ impl Shell {
             cx.subscribe(input, |this, _, ev: &InputEvent, cx| match ev {
                 InputEvent::Submit(_) => this.save_dialog(cx),
                 InputEvent::Changed(_) => cx.notify(),
-                InputEvent::Step(_) => {}
+                InputEvent::Step(_) | InputEvent::Lines(_) | InputEvent::Join => {}
             })
             .detach();
         }
@@ -358,6 +373,7 @@ impl Shell {
             }
             InputEvent::Submit(q) => this.submit_search(q.clone(), cx),
             InputEvent::Step(d) => this.step_search(*d, cx),
+            InputEvent::Lines(_) | InputEvent::Join => {}
         })
         .detach();
         cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()).detach();
@@ -403,6 +419,9 @@ impl Shell {
             inputs: super::setup::Inputs::new(cx),
             pads_held: Default::default(),
             equalizer: Default::default(),
+            pulled: Default::default(),
+            timeline: Default::default(),
+            lines,
             desk: Default::default(),
         }
     }
@@ -441,9 +460,10 @@ impl Shell {
             .on_action(cx.listener(|this, _: &ShowKeys, window, cx| this.toggle_keys(window, cx)))
             .on_action(cx.listener(|this, _: &GoSettings, _, cx| this.go(Route::Settings, cx)))
             .on_action(cx.listener(|this, _: &GoEqualizer, _, cx| {
-                if crate::effects::AVAILABLE {
-                    this.go(Route::Equalizer, cx);
-                }
+                this.model.update(cx, |m, cx| {
+                    m.toggle_pull(super::pull::Pull::Equalizer);
+                    cx.notify();
+                })
             }))
             .on_action(cx.listener(|this, _: &ToggleQueue, _, cx| {
                 this.model.update(cx, |m, cx| {
@@ -887,8 +907,11 @@ impl Render for Shell {
             Some(step) => (self.setup_page(step, cx), true),
             None => self.main_content(window, cx),
         };
+        let pull = crate::effects::AVAILABLE.then(|| self.pull_sheet(window, cx));
         let mut main = div()
             .id("main")
+            .relative()
+            .overflow_hidden()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -913,6 +936,7 @@ impl Render for Shell {
         } else {
             main.child(div().flex_1().min_h_0().flex().flex_col().child(content))
         };
+        main = main.children(pull);
         let add = self.model.read(cx).add_open;
         if add && !self.lib_open {
             self.lib_open = true;
@@ -926,7 +950,7 @@ impl Render for Shell {
         let add_join = add && self.lib_open;
         let dev_visible = match self.model.read(cx) {
             m if m.side_open && m.devices_open => super::side::devices_visible(m),
-            m if m.side_open && m.fx_open => super::effects::VISIBLE,
+            m if m.side_open && m.fx_open => super::effects::visible(m),
             _ => 0.,
         };
         let menu = self.menu_layer(cx);

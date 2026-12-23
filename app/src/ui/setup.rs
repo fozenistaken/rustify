@@ -173,13 +173,13 @@ impl Inputs {
         cx.subscribe(&client_id, |this, _, ev: &InputEvent, cx| match ev {
             InputEvent::Submit(_) => this.submit_client_id(cx),
             InputEvent::Changed(_) => this.edit_setup(cx, |m| m.setup.id_error = false),
-            InputEvent::Step(_) => {}
+            InputEvent::Step(_) | InputEvent::Lines(_) | InputEvent::Join => {}
         })
         .detach();
         cx.subscribe(&key, |this, _, ev: &InputEvent, cx| match ev {
             InputEvent::Submit(_) => this.submit_key(cx),
             InputEvent::Changed(_) => this.edit_setup(cx, |m| m.setup.key_error = None),
-            InputEvent::Step(_) => {}
+            InputEvent::Step(_) | InputEvent::Lines(_) | InputEvent::Join => {}
         })
         .detach();
         Self { client_id, key }

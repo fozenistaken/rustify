@@ -5674,6 +5674,7 @@ dependencies = [
  "image",
  "keyring-core",
  "librespot-core",
+ "miniz_oxide 0.9.1",
  "notify-rust",
  "pbkdf2 0.13.0",
  "png",

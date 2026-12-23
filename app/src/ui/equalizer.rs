@@ -4,15 +4,15 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, Point, Rgba, SharedString, Styled, Window,
-    canvas, div, fill, point, prelude::*, relative, size,
+    canvas, div, fill, point, prelude::*, size,
 };
 
 use super::player_bar::{follow_mouse, fraction, measure};
+use super::pull::Pull;
 use super::shell::Shell;
 use super::zoom::px;
 use super::{Model, label, theme};
-use crate::effects::{self, dsp::{BANDS, BARS, EQ_MAX}};
-use crate::nav::Route;
+use crate::effects::{self, dsp::{BANDS, BARS, EQ_MAX}, script::{Effect, hz_word}};
 
 type Curve = [f32; BANDS.len()];
 
@@ -41,10 +41,6 @@ fn gain_at(fraction_down: f32) -> f32 {
     if db.abs() < 1. { 0. } else { db }
 }
 
-fn hz_name(hz: f32) -> String {
-    if hz >= 1000. { format!("{}k", hz / 1000.) } else { hz.to_string() }
-}
-
 fn db_name(db: f32) -> String {
     if db > 0. { format!("+{db}") } else { db.to_string() }
 }
@@ -55,7 +51,7 @@ fn down(bounds: Bounds<Pixels>, at: Point<Pixels>) -> f32 {
     if h <= 0. { 0.5 } else { (f32::from(at.y - bounds.origin.y - knob / 2.) / h).clamp(0., 1.) }
 }
 
-fn faded(color: Rgba, a: f32) -> Rgba {
+pub(super) fn faded(color: Rgba, a: f32) -> Rgba {
     Rgba { a, ..color }
 }
 
@@ -71,6 +67,12 @@ impl Model {
         change(&mut self.prefs.eq);
         self.prefs.eq_off = false;
         self.fx_changed();
+    }
+
+    fn save_curve(&mut self) {
+        let name = (1..).map(|n| format!("My sound {n}")).find(|n| !self.made.iter().any(|m| m.name() == n)).unwrap_or_default();
+        let text = Effect { name: name.clone(), eq: self.prefs.eq, ..Default::default() }.write();
+        self.add_effect(&name, &text, false);
     }
 }
 
@@ -110,7 +112,7 @@ impl Shell {
         eq.shown
     }
 
-    pub(super) fn equalizer_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn equalizer_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (set, off) = {
             let p = &self.model.read(cx).prefs;
             (p.eq, p.eq_off)
@@ -138,20 +140,29 @@ impl Shell {
         }
         let at = picked.unwrap_or(PRESETS.len());
 
-        let head = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(label("Equalizer", 32., FontWeight::BOLD, theme::text()))
-            .child(super::switch("eq-on", !off).on_click(cx.listener(|this, _, _, cx| {
+        let flat = set == Curve::default();
+        let save = super::setup::button("eq-save", "Save as effect", false)
+            .self_center()
+            .bg(theme::selected())
+            .hover(|s| s.bg(theme::track()))
+            .when(flat, |d| d.opacity(0.4))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !flat {
+                    this.model.update(cx, |m, cx| {
+                        m.save_curve();
+                        cx.notify();
+                    });
+                }
+            }));
+        let on = super::switch("eq-on", !off).on_click(cx.listener(|this, _, _, cx| {
                 this.model.update(cx, |m, cx| {
                     m.prefs.eq_off = !m.prefs.eq_off;
                     m.fx_changed();
                     m.prefs.save();
                     cx.notify();
                 })
-            })));
+            }));
+        let head = self.pull_head("Equalizer", vec![save.into_any_element(), on.into_any_element()], cx);
 
         let graph = canvas(|_, _, _| (), move |b, _, window, _| {
             let lane = b.size.width / BANDS.len() as f32;
@@ -162,7 +173,7 @@ impl Shell {
             for (i, level) in levels.into_iter().enumerate() {
                 let h = b.size.height * level;
                 let at = point(b.origin.x + bar * i as f32 + px(2.), b.origin.y + b.size.height - h);
-                window.paint_quad(fill(Bounds::new(at, size(bar - px(4.), h)), theme::raised()).corner_radii(px(3.)));
+                window.paint_quad(fill(Bounds::new(at, size(bar - px(4.), h)), theme::selected()).corner_radii(px(3.)));
             }
             let knobs: Vec<Point<Pixels>> = shown.iter().enumerate().map(|(i, db)| point(b.origin.x + lane * (i as f32 + 0.5), y(*db))).collect();
             for at in &knobs {
@@ -191,7 +202,7 @@ impl Shell {
             for at in knobs {
                 let dot = |d: f32| Bounds::new(point(at.x - px(d / 2.), at.y - px(d / 2.)), size(px(d), px(d)));
                 window.paint_quad(fill(dot(KNOB), ink).corner_radii(px(KNOB / 2.)));
-                window.paint_quad(fill(dot(KNOB - 8.), theme::panel()).corner_radii(px(KNOB / 2.)));
+                window.paint_quad(fill(dot(KNOB - 8.), theme::raised()).corner_radii(px(KNOB / 2.)));
             }
         })
         .absolute()
@@ -225,13 +236,10 @@ impl Shell {
                 }),
             );
         div()
-            .id("eq-page")
             .size_full()
-            .p(px(24.))
             .flex()
             .flex_col()
-            .gap(px(20.))
-            .line_height(relative(1.25))
+            .gap(px(14.))
             .child(follow_mouse(cx, |this: &mut Self, at, released, cx| match this.equalizer.band {
                 Some(band) if !released => this.tune_band(band, at, cx),
                 _ => this.drop_band(cx),
@@ -247,14 +255,14 @@ impl Shell {
                     .gap(px(10.))
                     .child(lanes(set.map(db_name), 15., if off { theme::text_3() } else { theme::text() }))
                     .child(board)
-                    .child(lanes(BANDS.map(hz_name), 13., theme::text_3())),
+                    .child(lanes(BANDS.map(hz_word), 13., theme::text_3())),
             )
             .into_any_element()
     }
 
     pub(super) fn spectrum_moves(&self, cx: &Context<Self>) -> bool {
         let m = self.model.read(cx);
-        *m.history.current() == Route::Equalizer && m.playback.playing() && m.window_active
+        m.pull == Some(Pull::Equalizer) && m.playback.playing() && m.window_active
     }
 }
 
@@ -265,7 +273,7 @@ mod tests {
     #[test]
     fn bands_rest_exactly_in_the_middle_and_read_well() {
         assert_eq!([gain_at(0.), gain_at(0.48), gain_at(0.25), gain_at(1.)], [EQ_MAX, 0., 6., -EQ_MAX]);
-        assert_eq!(BANDS.map(hz_name), ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]);
+        assert_eq!(BANDS.map(hz_word), ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]);
         assert_eq!([4.5, 0., -3.].map(db_name), ["+4.5", "0", "-3"]);
     }
 

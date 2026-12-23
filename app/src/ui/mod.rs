@@ -42,6 +42,10 @@ mod dj_crate;
 mod dj_keys;
 mod dj_page;
 mod dj_scene;
+mod dj_midi;
+mod dj_mix;
+mod dj_set;
+mod dj_sets;
 pub mod effects;
 pub mod equalizer;
 pub mod jam;
@@ -57,9 +61,11 @@ pub mod search;
 pub mod player_bar;
 pub mod shell;
 pub mod settings;
+mod pull;
 pub mod setup;
 pub mod side;
 pub mod text_input;
+mod text_lines;
 pub mod theme;
 pub mod tracks;
 pub mod zoom;
@@ -127,6 +133,9 @@ pub struct Model {
     pub side_open: bool,
     pub devices_open: bool,
     pub fx_open: bool,
+    pub pull: Option<pull::Pull>,
+    pub made: Vec<crate::made::Made>,
+    pub sets: dj_set::SetDesk,
     pub dj: Option<dj::Dj>,
     pub fx: crate::effects::dsp::Params,
     pub add_open: bool,
@@ -201,6 +210,9 @@ impl Model {
             side_open: true,
             devices_open: false,
             fx_open: false,
+            pull: None,
+            made: Vec::new(),
+            sets: Default::default(),
             dj: None,
             fx: Default::default(),
             add_open: false,
@@ -459,7 +471,7 @@ impl Model {
         let route = self.history.current().clone();
         match &route {
             Route::Home => self.request(Request::LoadHome),
-            Route::Search(_) | Route::Settings | Route::Equalizer | Route::Dj => {}
+            Route::Search(_) | Route::Settings | Route::Dj => {}
             Route::Profile => {
                 self.profile_error = None;
                 self.request(Request::LoadProfile);
@@ -914,6 +926,7 @@ impl Model {
             Msg::JamOffer(token, host) => self.jam_offered(token, host),
             Msg::Radio(track, playlist) => self.radio_arrived(track, playlist),
             Msg::Search(q, r) => self.search = Some((q, r)),
+            Msg::Song(uri, track) => self.set_song_named(&uri, &track),
             Msg::Notice(text) => self.show_notice(text, cx),
             msg @ (Msg::InstallProgress(_) | Msg::PlayerInstalled(_) | Msg::KeySaved(_)) => self.setup_message(msg),
         }

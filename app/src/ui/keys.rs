@@ -38,7 +38,7 @@ const RIGHT: [(&str, &str); 13] = [
     ("Close what is open", "Esc"),
 ];
 
-const EFFECTS: [(&str, &str); 4] = [("DJ decks", concat!(option!(), " + Shift + D")), ("Equalizer", concat!(option!(), " + Shift + T")), ("Effects", concat!(option!(), " + Shift + E")), ("Tap or hold an effect", "1 to 6")];
+const EFFECTS: [(&str, &str); 4] = [("DJ decks", concat!(option!(), " + Shift + D")), ("Equalizer", concat!(option!(), " + Shift + T")), ("Effects", concat!(option!(), " + Shift + E")), ("Tap or hold an effect", "1 to 6, 8 to 0")];
 
 fn column(rows: &[(&'static str, &'static str)]) -> gpui::Div {
     div().flex_1().flex().flex_col().gap(px(10.)).children(rows.iter().map(|(what, keys)| {
@@ -109,10 +109,15 @@ impl Shell {
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.desk.asking.take().is_some() || self.dialog.take().is_some() || self.menu.take().is_some() || self.confirm_row.take().is_some() {
+        if self.desk.asking.take().is_some() || self.desk.midi.asking.take().is_some() || self.dialog.take().is_some() || self.menu.take().is_some() || self.confirm_row.take().is_some() {
         } else if self.profile.open || self.lib_pick.open {
             self.profile.open = false;
             self.lib_pick.open = false;
+        } else if self.model.read(cx).pull.is_some() {
+            self.model.update(cx, |m, cx| {
+                m.close_pull();
+                cx.notify();
+            });
         } else if self.model.read(cx).add_open || self.model.read(cx).devices_open || self.model.read(cx).fx_open {
             self.model.update(cx, |m, cx| {
                 m.add_open = false;

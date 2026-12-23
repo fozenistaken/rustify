@@ -5,7 +5,7 @@ use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use wasapi::{AudioClient, Direction, SampleType, StreamMode, WaveFormat, initialize_mta};
+use wasapi::{AudioClient, AudioRenderClient, DeviceEnumerator, Direction, Handle, SampleType, StreamMode, WaveFormat, initialize_mta};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eRender,
@@ -150,6 +150,52 @@ fn wanted(pid: u32) -> bool {
     SHARED.armed.load(Ordering::Relaxed) && SHARED.player.load(Ordering::Relaxed) == pid
 }
 
+pub fn outputs() -> Vec<(String, String)> {
+    let _ = initialize_mta().ok();
+    let devices = DeviceEnumerator::new().and_then(|e| e.get_device_collection(Direction::Render));
+    let Ok(devices) = devices else { return Vec::new() };
+    (0..devices.get_nbr_devices().unwrap_or(0))
+        .filter_map(|i| {
+            let device = devices.get_device_at_index(i).ok()?;
+            Some((device.get_id().ok()?, device.get_friendlyname().ok()?))
+        })
+        .collect()
+}
+
+struct Phones {
+    client: AudioClient,
+    sink: AudioRenderClient,
+    _played: Handle,
+    ready: VecDeque<u8>,
+    playing: bool,
+}
+
+impl Phones {
+    fn open(device: &str) -> Result<Self> {
+        let mut client = DeviceEnumerator::new()?.get_device(device)?.get_iaudioclient()?;
+        let format = WaveFormat::new(32, 32, SampleType::Float, RATE, 2, None);
+        client.initialize_client(&format, Direction::Render, StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 0 }, None)?;
+        let (played, sink) = (client.set_get_eventhandle()?, client.get_audiorenderclient()?);
+        Ok(Self { client, sink, _played: played, ready: VecDeque::new(), playing: false })
+    }
+
+    fn write(&mut self) -> Result<()> {
+        if self.ready.len() > TOO_LATE * FRAME {
+            self.ready.drain(..self.ready.len() - PRIME * FRAME);
+        }
+        if !self.playing && self.ready.len() < PRIME * FRAME {
+            return Ok(());
+        }
+        let room = self.client.get_available_space_in_frames()? as usize;
+        self.sink.write_to_device_from_deque(room.min(self.ready.len() / FRAME), &mut self.ready, None)?;
+        if !self.playing {
+            self.client.start_stream()?;
+            self.playing = true;
+        }
+        Ok(())
+    }
+}
+
 fn stream(pid: u32, hold: &Hold) -> Result<()> {
     let format = WaveFormat::new(32, 32, SampleType::Float, RATE, 2, None);
     let mode = || StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 0 };
@@ -164,7 +210,13 @@ fn stream(pid: u32, hold: &Hold) -> Result<()> {
     let mut rack = Box::new(Rack::new());
     let (mut raw, mut ready) = (VecDeque::new(), VecDeque::new());
     let mut playing = false;
+    let (mut chosen, mut phones) = (None, None::<Phones>);
     while wanted(pid) {
+        let choice = lock(&SHARED.phones).clone();
+        if choice != chosen {
+            phones = choice.as_deref().and_then(|d| Phones::open(d).ok());
+            chosen = choice;
+        }
         let _ = heard.wait_for_event(100);
         while source.get_next_packet_size()?.unwrap_or(0) > 0 {
             raw.clear();
@@ -175,10 +227,11 @@ fn stream(pid: u32, hold: &Hold) -> Result<()> {
             let heard = peak < LOUD_PEAK && hold.ready.load(Ordering::Relaxed);
             let gain = if heard { 1. / QUIET } else { 0. };
             let level = hold.level();
-            let params = *lock(&SHARED.params);
+            let mut params = *lock(&SHARED.params);
             let mut booth = lock(&SHARED.booth);
             if let Some(b) = booth.as_deref_mut() {
                 b.block();
+                params = b.effects(&params);
             }
             let mut sound = samples();
             while let (Some(l), Some(r)) = (sound.next(), sound.next()) {
@@ -186,6 +239,9 @@ fn stream(pid: u32, hold: &Hold) -> Result<()> {
                 let [l, r] = match booth.as_deref_mut() {
                     Some(b) => {
                         let y = rack.run(b.run(x), &params);
+                        if let Some(p) = &mut phones {
+                            p.ready.extend(b.phones_loud().map(|v| v * level).iter().flat_map(|v| v.to_le_bytes()));
+                        }
                         b.loud(y)
                     }
                     None => rack.run(x, &params),
@@ -196,6 +252,9 @@ fn stream(pid: u32, hold: &Hold) -> Result<()> {
             }
         }
         *lock(&SHARED.bars) = rack.bars();
+        if phones.as_mut().is_some_and(|p| p.write().is_err()) {
+            phones = None;
+        }
         if ready.len() > TOO_LATE * FRAME {
             ready.drain(..ready.len() - PRIME * FRAME);
         }
@@ -297,6 +356,22 @@ mod tests {
         let left: Vec<f64> = bytes.as_chunks::<4>().0.iter().step_by(2).map(|b| f64::from(f32::from_le_bytes(*b))).collect();
         let part = &left[left.len() / 4..];
         (part.iter().map(|v| v * v).sum::<f64>() / part.len() as f64 * 2.).sqrt()
+    }
+
+    #[test]
+    #[ignore = "opens every real speaker and headphone output and plays silence on it"]
+    fn headphones_open_on_every_output() {
+        let outputs = outputs();
+        assert!(!outputs.is_empty());
+        for (id, name) in outputs {
+            let mut phones = Phones::open(&id).unwrap_or_else(|e| panic!("{name}: {e}"));
+            for _ in 0..20 {
+                phones.ready.extend(std::iter::repeat_n(0, PRIME * FRAME));
+                phones.write().unwrap();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(phones.playing, "{name}");
+        }
     }
 
     #[test]

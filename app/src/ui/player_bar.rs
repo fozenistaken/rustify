@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use super::{Model, art, icon, label, now_ms, theme};
+use super::pull::Pull;
 use super::zoom::px;
 use crate::backend::Request;
 use crate::nav::Route;
@@ -374,11 +375,11 @@ impl Render for PlayerBar {
             .children(jam)
             .when(crate::effects::AVAILABLE && !remote, |d| {
                 let m = self.model.read(cx);
-                let lit = accent_if(m.fx_open || m.fx.pads.contains(&true) || m.fx.filter != 0.);
-                let shaped = *m.history.current() == Route::Equalizer || !m.prefs.eq_off && m.prefs.eq.iter().any(|g| *g != 0.);
+                let lit = accent_if(m.fx_open || m.fx.pads.contains(&true) || m.fx.filter != 0. || m.made.iter().any(|e| e.on));
+                let shaped = m.pull == Some(Pull::Equalizer) || !m.prefs.eq_off && m.prefs.eq.iter().any(|g| *g != 0.);
                 d.child(Self::button("effects", "effects", 18., lit).on_click(cx.listener(|this, _, _, cx| this.act(cx, Model::toggle_fx))))
                     .child(Self::button("equalizer", "equalizer", 18., accent_if(shaped)).on_click(cx.listener(|this, _, _, cx| {
-                        this.act(cx, |m| m.go_to = Some(Route::Equalizer))
+                        this.act(cx, |m| m.toggle_pull(Pull::Equalizer))
                     })))
                     .when(m.dj_ready(), |d| {
                         d.child(Self::button("dj", "dj", 18., accent_if(m.dj.as_ref().is_some_and(|d| d.mixing()))).on_click(cx.listener(|this, _, _, cx| this.act(cx, Model::toggle_dj))))

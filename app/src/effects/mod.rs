@@ -1,5 +1,8 @@
 pub mod booth;
 pub mod dsp;
+pub mod midi;
+pub mod recorder;
+pub mod script;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -22,16 +25,18 @@ struct Shared {
     running: AtomicBool,
     player: AtomicU32,
     worker: OnceLock<Thread>,
+    phones: Mutex<Option<String>>,
 }
 
 static SHARED: Shared = Shared {
-    params: Mutex::new(Params { pads: [false; 6], filter: 0., eq: [0.; dsp::BANDS.len()] }),
+    params: Mutex::new(Params { pads: [false; 6], filter: 0., eq: [0.; dsp::BANDS.len()], levels: [0.; 6] }),
     booth: Mutex::new(None),
     bars: Mutex::new([0.; BARS]),
     armed: AtomicBool::new(false),
     running: AtomicBool::new(false),
     player: AtomicU32::new(0),
     worker: OnceLock::new(),
+    phones: Mutex::new(None),
 };
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -45,6 +50,17 @@ fn wake() {
 
 pub fn set(params: Params) {
     *lock(&SHARED.params) = params;
+}
+
+pub fn set_phones(device: Option<String>) {
+    *lock(&SHARED.phones) = device;
+}
+
+pub fn outputs() -> Vec<(String, String)> {
+    #[cfg(target_os = "windows")]
+    return std::thread::spawn(windows::outputs).join().unwrap_or_default();
+    #[cfg(not(target_os = "windows"))]
+    Vec::new()
 }
 
 pub fn arm(on: bool) {

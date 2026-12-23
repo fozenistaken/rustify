@@ -55,6 +55,7 @@ pub struct Params {
     pub pads: [bool; 6],
     pub filter: f32,
     pub eq: [f32; BANDS.len()],
+    pub levels: [f32; 6],
 }
 
 impl Params {
@@ -62,8 +63,12 @@ impl Params {
         self.pads[pad as usize]
     }
 
+    fn level(&self, pad: Pad) -> f32 {
+        if self.on(pad) { 1. } else { self.levels[pad as usize] }
+    }
+
     pub fn active(&self) -> bool {
-        self.pads.contains(&true) || self.filter != 0. || self.eq.iter().any(|g| *g != 0.)
+        self.pads.contains(&true) || self.filter != 0. || self.eq.iter().chain(&self.levels).any(|g| *g != 0.)
     }
 }
 
@@ -122,11 +127,11 @@ impl Svf {
         (low, band, x - self.k * band - low)
     }
 
-    fn low(&mut self, x: Frame) -> Frame {
+    pub(super) fn low(&mut self, x: Frame) -> Frame {
         [self.run(x[0], 0).0, self.run(x[1], 1).0]
     }
 
-    fn high(&mut self, x: Frame) -> Frame {
+    pub(super) fn high(&mut self, x: Frame) -> Frame {
         [self.run(x[0], 0).2, self.run(x[1], 1).2]
     }
 }
@@ -202,6 +207,54 @@ impl Bell {
     }
 }
 
+pub(super) struct Tone {
+    gains: [Glide; 3],
+    wet: Glide,
+    low: [Svf; 2],
+    rest: [Svf; 2],
+    mid: [Svf; 2],
+    high: [Svf; 2],
+    level: Svf,
+}
+
+const SPLIT: (f32, f32) = (200., 2500.);
+const Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+impl Tone {
+    pub(super) fn new() -> Self {
+        let pair = |hz: f32| [Svf::new(hz, Q); 2];
+        Self {
+            gains: std::array::from_fn(|_| Glide::new(1., 12.)),
+            wet: Glide::new(0., 12.),
+            low: pair(SPLIT.0),
+            rest: pair(SPLIT.0),
+            mid: pair(SPLIT.1),
+            high: pair(SPLIT.1),
+            level: Svf::new(SPLIT.1, Q),
+        }
+    }
+
+    pub(super) fn run(&mut self, x: Frame, turns: [f32; 3]) -> Frame {
+        let wet = self.wet.to(if turns == [0.; 3] { 0. } else { 1. });
+        if wet == 0. {
+            return x;
+        }
+        let [high, mid, low] = std::array::from_fn(|i| {
+            let turn = turns[i];
+            self.gains[i].to(if turn < 0. { (1. + turn).powi(2) } else { 1. + turn })
+        });
+        let bass = self.low.iter_mut().fold(x, |x, s| s.low(x));
+        let bass: Frame = std::array::from_fn(|c| {
+            let (l, b, h) = self.level.run(bass[c], c);
+            l - self.level.k * b + h
+        });
+        let rest = self.rest.iter_mut().fold(x, |x, s| s.high(x));
+        let middle = self.mid.iter_mut().fold(rest, |x, s| s.low(x));
+        let top = self.high.iter_mut().fold(rest, |x, s| s.high(x));
+        std::array::from_fn(|c| mix(x[c], bass[c] * low + middle[c] * mid + top[c] * high, wet))
+    }
+}
+
 struct Ring {
     data: Vec<Frame>,
     at: usize,
@@ -232,10 +285,11 @@ struct Looper {
 const SEAM: usize = RATE / 200;
 
 impl Looper {
-    fn run(&mut self, x: Frame, on: bool, beat: f32) -> Frame {
+    fn run(&mut self, x: Frame, beats: f32, beat: f32) -> Frame {
+        let on = beats > 0.;
         let wet = self.wet.to(if on { 1. } else { 0. });
         if on && self.len == 0 {
-            self.len = (beat * SR) as usize;
+            self.len = (beat * beats * SR) as usize;
             self.played = 0;
         }
         if self.len == 0 {
@@ -268,8 +322,8 @@ struct Echo {
 }
 
 impl Echo {
-    fn run(&mut self, x: Frame, on: bool, beat: f32) -> Frame {
-        let send = self.send.to(if on { 0.75 } else { 0. });
+    fn run(&mut self, x: Frame, level: f32, beat: f32) -> Frame {
+        let send = self.send.to(0.75 * level);
         let time = self.time.to(beat * 0.75 * SR);
         if send == 0. && self.quiet > self.line.data.len() {
             return x;
@@ -496,7 +550,7 @@ impl Rack {
     pub fn run(&mut self, x: Frame, p: &Params) -> Frame {
         self.tempo.hear(x);
         let beat = self.tempo.beat;
-        let mut y = self.looper.run(x, p.on(Pad::Loop), beat);
+        let mut y = self.looper.run(x, p.level(Pad::Loop), beat);
         for ((bell, glide), (hz, want)) in self.eq.iter_mut().zip(BANDS.iter().zip(p.eq)) {
             let before = glide.now;
             let db = glide.to(want);
@@ -511,17 +565,18 @@ impl Rack {
         }
         y = self.filter.run(y, p.filter);
         self.wobble = (self.wobble + 0.35 / SR).fract();
-        let under = p.on(Pad::Underwater);
-        y = self.dive.run(y, under.then(|| 430. * (1. + 0.18 * (self.wobble * TAU).sin())));
-        y = self.phone(y, p.on(Pad::Phone));
-        y = self.crush(y, p.on(Pad::Crush));
-        y = self.echo.run(y, p.on(Pad::Echo), beat);
-        y = self.reverb.run(y, if p.on(Pad::Reverb) { 1. } else if under { 0.35 } else { 0. });
+        let under = p.level(Pad::Underwater);
+        let depth = || OPEN * (430. / OPEN).powf(under) * (1. + 0.18 * under * (self.wobble * TAU).sin());
+        y = self.dive.run(y, (under > 0.).then(depth));
+        y = self.phone(y, p.level(Pad::Phone));
+        y = self.crush(y, p.level(Pad::Crush));
+        y = self.echo.run(y, p.level(Pad::Echo), beat);
+        y = self.reverb.run(y, p.level(Pad::Reverb).max(0.35 * under));
         self.finish(y)
     }
 
-    fn phone(&mut self, x: Frame, on: bool) -> Frame {
-        let wet = self.phone.2.to(if on { 1. } else { 0. });
+    fn phone(&mut self, x: Frame, level: f32) -> Frame {
+        let wet = self.phone.2.to(level);
         if wet == 0. {
             return x;
         }
@@ -530,11 +585,11 @@ impl Rack {
         [mix(x[0], y, wet), mix(x[1], y, wet)]
     }
 
-    fn crush(&mut self, x: Frame, on: bool) -> Frame {
+    fn crush(&mut self, x: Frame, level: f32) -> Frame {
         const HOLD_RATE: f32 = 7000.;
         const LEVELS: f32 = 24.;
         let (held, clock, wet) = &mut self.crush;
-        let wet = wet.to(if on { 1. } else { 0. });
+        let wet = wet.to(level);
         if wet == 0. {
             return x;
         }
@@ -620,6 +675,20 @@ mod tests {
     }
 
     #[test]
+    fn an_effect_can_be_used_a_little() {
+        let mut half = Params::default();
+        half.levels[Pad::Underwater as usize] = 0.5;
+        let (some, all) = (change_db(6000., &half), change_db(6000., &with(Pad::Underwater)));
+        assert!((-30. ..-6.).contains(&some) && all < some - 20., "{some} {all}");
+        let mut rack = Rack::new();
+        play(&mut rack, &kicks(120., 9.), &Params::default());
+        let mut quick = Params::default();
+        quick.levels[Pad::Loop as usize] = 0.25;
+        play(&mut rack, &[[0.; 2]; 100], &quick);
+        assert!((rack.looper.len as i32 - RATE as i32 / 8).abs() < 100);
+    }
+
+    #[test]
     fn underwater_and_the_filter_cut_the_right_side() {
         assert!(change_db(6000., &with(Pad::Underwater)) < -40.);
         assert!(change_db(100., &with(Pad::Underwater)) > -4.);
@@ -676,7 +745,7 @@ mod tests {
 
     #[test]
     fn everything_at_once_stays_inside_the_limit() {
-        let p = Params { pads: [true; 6], filter: -0.3, eq: [EQ_MAX; BANDS.len()] };
+        let p = Params { pads: [true; 6], filter: -0.3, eq: [EQ_MAX; BANDS.len()], levels: [0.; 6] };
         let loud: Vec<Frame> = tone(80., 3.).iter().map(|x| [x[0] * 2.5, -x[1] * 2.5]).collect();
         for p in [p, Params { pads: [false; 6], ..p }] {
             let out = play(&mut Rack::new(), &loud, &p);
@@ -689,7 +758,7 @@ mod tests {
 
     #[test]
     fn the_rack_is_far_faster_than_the_music() {
-        let p = Params { pads: [true; 6], filter: 0.2, eq: [3.; BANDS.len()] };
+        let p = Params { pads: [true; 6], filter: 0.2, eq: [3.; BANDS.len()], levels: [0.; 6] };
         let sound = tone(200., 2.);
         let share = core_share(2., || drop(play(&mut Rack::new(), &sound, &p)));
         println!("the rack uses {:.1} % of one core", share * 100.);

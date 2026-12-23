@@ -57,13 +57,12 @@ pub(super) fn pills(
     window: &Window,
 ) -> impl IntoElement {
     let texts: Vec<SharedString> = items.iter().map(|(t, _)| t.clone()).collect();
-    let widths: Vec<f32> = match fill {
-        Some(total) => {
-            let n = texts.len().max(1) as f32;
-            vec![((total - gap * (n - 1.)) / n).floor(); texts.len()]
-        }
-        None => texts.iter().map(|t| text_w(t, SIZE, FontWeight::SEMIBOLD, window) + 2. * PAD).collect(),
-    };
+    let mut widths: Vec<f32> = texts.iter().map(|t| text_w(t, SIZE, FontWeight::SEMIBOLD, window)).collect();
+    let around = fill.map_or(2. * PAD, |total| {
+        let n = texts.len().max(1) as f32;
+        (total - gap * (n - 1.) - widths.iter().sum::<f32>()) / n
+    });
+    widths.iter_mut().for_each(|w| *w = if fill.is_some() { (*w + around).floor() } else { *w + around });
     let lefts: Vec<f32> = widths.iter().scan(0., |x, w| {
         let at = *x;
         *x += w + gap;

@@ -1,4 +1,6 @@
-use super::dsp::{DEFAULT_BEAT, Filter, Frame, Glide, RATE, Svf, Tempo, mix};
+use super::dsp::{DEFAULT_BEAT, Filter, Frame, Glide, Pad, Params, RATE, Svf, Tempo, Tone, mix};
+use super::recorder::{Hands, Recorder};
+use super::script::{Knob, Script, Shape, Step, What, value_at};
 
 const SR: f64 = RATE as f64;
 const BLOCK: usize = 1024;
@@ -26,9 +28,18 @@ pub const COLUMNS: usize = 256;
 pub const BEFORE: usize = 96;
 pub const BLOCK_SECONDS: f64 = BLOCK as f64 / SR;
 const LOOPS: (u8, u8, u8) = (1, 4, 16);
-pub const CUES: usize = 3;
-const BASS: f32 = 180.;
+pub const CUES: usize = 6;
+pub const HOP_BEATS: f64 = 4.;
 pub const SPEEDS: (f64, f64) = (0.5, 1.5);
+
+const GRAIN: usize = RATE / 40;
+const SEEK: usize = RATE / 80;
+const PHRASE: f64 = 4.;
+const HALF: usize = RATE / 2;
+const HEARD_MOST: usize = 2400;
+const HEARD_ENOUGH: usize = 12 * RATE;
+const EASE: f64 = 0.0001;
+const MATCHES: f64 = 0.08;
 
 pub fn loudness(volume: u8) -> f32 {
     if volume == 0 { 0. } else { 10f32.powf((f32::from(volume) - 100.) / 40.) }
@@ -87,6 +98,42 @@ impl Tape {
     }
 }
 
+struct Stretch {
+    grains: [f64; 2],
+    at: usize,
+    wet: Glide,
+}
+
+impl Stretch {
+    fn run(&mut self, tape: &Tape, pos: f64, rate: f64, on: bool) -> Option<(Frame, f32)> {
+        let wet = self.wet.to(if on { 1. } else { 0. });
+        if wet == 0. {
+            self.at = 0;
+            self.grains = [pos - GRAIN as f64; 2];
+            return None;
+        }
+        if self.at == 0 {
+            let old = self.grains[1];
+            self.grains = [old, self.near(tape, old + GRAIN as f64, pos + GRAIN as f64 * (rate - 1.))];
+        }
+        let t = self.at as f64;
+        let w = (1. - (std::f64::consts::PI * t / GRAIN as f64).cos()) as f32 / 2.;
+        let (a, b) = (tape.read(self.grains[0] + GRAIN as f64 + t), tape.read(self.grains[1] + t));
+        self.at = (self.at + 1) % GRAIN;
+        Some((std::array::from_fn(|c| mix(a[c], b[c], w)), wet))
+    }
+
+    fn near(&self, tape: &Tape, follows: f64, goal: f64) -> f64 {
+        let (follows, goal) = (follows as isize, goal as isize);
+        let off = |shift: isize, step: usize| -> f32 {
+            (0..GRAIN as isize).step_by(step).map(|k| (tape.at(follows + k)[0] - tape.at(goal + shift + k)[0]).powi(2)).sum()
+        };
+        let best = |range: std::ops::RangeInclusive<isize>, by: usize, step: usize| range.step_by(by).map(|s| (s, off(s, step))).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |(s, _)| s);
+        let rough = best(-(SEEK as isize)..=SEEK as isize, 6, 8);
+        (goal + best(rough - 5..=rough + 5, 1, 4)) as f64
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Ring {
     end: f64,
@@ -116,9 +163,23 @@ struct Deck {
     turn: f32,
     filter: Filter,
     no_bass: bool,
-    above_bass: Svf,
-    thin: Glide,
+    tones: [f32; 3],
+    tone: Tone,
+    volume: f32,
+    lock: bool,
+    stretch: Stretch,
+    ahead: bool,
     level: f32,
+    played: f64,
+    tape_from: f64,
+    heard: Vec<u8>,
+    loudest: f32,
+    jumped: Option<(f64, f64)>,
+    ease: bool,
+    script: Option<(Script, usize)>,
+    rest: f64,
+    drag: Option<f64>,
+    number: u32,
 }
 
 impl Deck {
@@ -144,9 +205,23 @@ impl Deck {
             turn: 0.,
             filter: Filter::new(),
             no_bass: false,
-            above_bass: Svf::new(BASS, 0.7),
-            thin: Glide::new(0., 12.),
+            tones: [0.; 3],
+            tone: Tone::new(),
+            volume: 1.,
+            lock: false,
+            stretch: Stretch { grains: [0.; 2], at: 0, wet: Glide::new(0., 8.) },
+            ahead: false,
             level: 0.,
+            played: 0.,
+            tape_from: 0.,
+            heard: Vec::new(),
+            loudest: 0.,
+            jumped: None,
+            ease: false,
+            script: None,
+            rest: 0.,
+            drag: None,
+            number: 0,
         }
     }
 
@@ -158,11 +233,66 @@ impl Deck {
         (self.ring, self.grab, self.end) = (None, None, None);
         (self.cues, self.left) = ([None; CUES], None);
         self.unused = !play;
+        (self.played, self.jumped, self.ease, self.rest, self.drag) = (0., None, false, 0., None);
+        self.script = None;
+        (self.tape_from, self.loudest) = (0., 0.);
+        self.heard.clear();
+        self.volume = 1.;
+    }
+
+    fn knob(&self, knob: Knob) -> f32 {
+        match knob {
+            Knob::Volume => self.volume,
+            Knob::High => self.tones[0],
+            Knob::Mid => self.tones[1],
+            Knob::Bass => if self.no_bass { -1. } else { self.tones[2] },
+            Knob::Filter => self.turn,
+            Knob::Speed => self.speed as f32,
+        }
+    }
+
+    fn turn_knob(&mut self, knob: Knob, v: f32) {
+        match knob {
+            Knob::Volume => self.volume = v,
+            Knob::High => self.tones[0] = v,
+            Knob::Mid => self.tones[1] = v,
+            Knob::Bass => (self.tones[2], self.no_bass) = (v, false),
+            Knob::Filter => self.turn = v,
+            Knob::Speed => (self.speed, self.ease) = (f64::from(v).clamp(SPEEDS.0, SPEEDS.1), false),
+        }
+    }
+
+    fn time(&self) -> f32 {
+        (self.played / SR) as f32
+    }
+
+    fn hop(&mut self, to: f64) {
+        self.left = Some((self.pos, SEAM));
+        self.pos = to;
+        self.jumped = Some((to + self.tape_from, self.played));
+    }
+
+    fn can_hop(&self, beats: f64) -> bool {
+        let to = self.pos + beats * self.beat();
+        self.tape.head > 0 && to >= self.tape.oldest() as f64 && to <= self.limit() - EDGE
+    }
+
+    fn ready(&self) -> bool {
+        !self.loading && (self.tempo.found || self.tape.head > HEARD_ENOUGH)
     }
 
     fn push(&mut self, x: Frame) {
         self.tape.push(x);
         self.tempo.hear(x);
+        self.loudest = self.loudest.max(x[0].abs());
+        if self.tape.head.is_multiple_of(HALF) {
+            let at = (self.tape.head + self.tape_from as usize) / HALF - 1;
+            if at < HEARD_MOST {
+                self.heard.resize(self.heard.len().max(at + 1), 0);
+                self.heard[at] = (self.loudest.min(1.).sqrt() * 255.) as u8;
+            }
+            self.loudest = 0.;
+        }
     }
 
     fn beat(&self) -> f64 {
@@ -207,7 +337,7 @@ impl Deck {
     }
 
     fn cue(&self, cue: usize) -> Option<f64> {
-        self.cues[cue].filter(|at| *at >= self.tape.oldest() as f64)
+        self.cues[cue].filter(|at| *at >= self.tape.oldest() as f64 && *at <= self.limit() - EDGE)
     }
 
     fn hold_last_beats(&mut self) {
@@ -247,7 +377,14 @@ impl Deck {
             y = std::array::from_fn(|c| mix(y[c], before[c], t));
             self.left = (left > 1.).then_some((from + self.rate, left - 1.));
         }
+        let locked = self.lock && self.grab.is_none() && !brake && self.rate > 0.4 && (self.rate - 1.).abs() > 1e-3;
+        let room = SEEK as f64 + 2. * GRAIN as f64 * (1. - self.rate).max(0.) + 64.;
+        let steady = self.stretch.run(&self.tape, self.pos, self.rate, locked && self.lead() > room);
+        if let Some((held, wet)) = steady {
+            y = std::array::from_fn(|c| mix(y[c], held[c], wet));
+        }
         self.pos += self.rate;
+        self.played += self.rate;
         if self.grab.is_none() {
             match self.ring {
                 Some(r) if self.pos >= r.end => self.pos -= r.len,
@@ -258,9 +395,7 @@ impl Deck {
         self.pos = self.pos.min(self.limit() - EDGE).max(self.tape.oldest() as f64);
         let heard = (self.rate.abs() as f32 * 6.).min(1.);
         let y = self.filter.run(y.map(|v| v * heard), self.turn);
-        let thin = self.thin.to(if self.no_bass { 1. } else { 0. });
-        let high = [self.above_bass.run(y[0], 0).2, self.above_bass.run(y[1], 1).2];
-        let y: Frame = std::array::from_fn(|c| mix(y[c], high[c], thin));
+        let y = self.tone.run(y, [Knob::High, Knob::Mid, Knob::Bass].map(|k| self.knob(k)));
         let peak = y[0].abs().max(y[1].abs());
         self.level = if peak > self.level { peak } else { self.level * 0.99985 };
         y
@@ -314,7 +449,14 @@ pub struct DeckView {
     pub loop_size: u8,
     pub cues: [Option<f32>; CUES],
     pub no_bass: bool,
+    pub tones: [f32; 3],
     pub filter: f32,
+    pub volume: f32,
+    pub lock: bool,
+    pub ahead: bool,
+    pub can_hop: [bool; 2],
+    pub played: f32,
+    pub number: u32,
     pub level: f32,
     pub wave: [[u8; 2]; COLUMNS],
     pub wave_from: f32,
@@ -326,8 +468,24 @@ pub struct View {
     pub live: usize,
     pub fade: f32,
     pub sliding: bool,
+    pub mixing: Option<Mixing>,
     pub brake: bool,
     pub at: std::time::Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Mixing {
+    pub to: usize,
+    pub started: bool,
+}
+
+struct Mix {
+    to: usize,
+    at: f32,
+    shape: Option<Shape>,
+    begin: f32,
+    beats: f64,
+    since: Option<f64>,
 }
 
 impl View {
@@ -348,6 +506,14 @@ pub struct Booth {
     gains: [Glide; 2],
     out: Glide,
     brake: bool,
+    mix: Option<Mix>,
+    volumes: Option<[f32; 2]>,
+    levels: [f32; Pad::ALL.len()],
+    pads: [bool; Pad::ALL.len()],
+    set_pads: [Option<bool>; Pad::ALL.len()],
+    slow: f64,
+    phones: Frame,
+    pub recorder: Option<Recorder>,
     taped: f32,
     volume: f32,
     at: std::time::Instant,
@@ -375,6 +541,14 @@ impl Booth {
             gains: [Glide::new(1., 8.), Glide::new(0., 8.)],
             out: Glide::new(1., 20.),
             brake: false,
+            mix: None,
+            volumes: None,
+            levels: [0.; Pad::ALL.len()],
+            pads: [false; Pad::ALL.len()],
+            set_pads: [None; Pad::ALL.len()],
+            slow: 0.,
+            phones: [0.; 2],
+            recorder: None,
             taped: loudness(volume),
             volume: loudness(volume),
             at: std::time::Instant::now(),
@@ -412,11 +586,33 @@ impl Booth {
 
     pub fn set_speed(&mut self, deck: usize, speed: f64) {
         let d = &mut self.decks[deck];
-        (d.speed, d.sync, d.pull) = (speed.clamp(SPEEDS.0, SPEEDS.1), false, 0.);
+        (d.speed, d.sync, d.pull, d.ease) = (speed.clamp(SPEEDS.0, SPEEDS.1), false, 0., false);
     }
 
     pub fn set_filter(&mut self, deck: usize, turn: f32) {
-        self.decks[deck].turn = turn;
+        self.turn_knob(deck, Knob::Filter, turn);
+    }
+
+    pub fn turn_knob(&mut self, deck: usize, knob: Knob, v: f32) {
+        let (low, high) = knob.range();
+        self.decks[deck].turn_knob(knob, v.clamp(low, high));
+    }
+
+    pub fn toggle_lock(&mut self, deck: usize) {
+        self.decks[deck].lock ^= true;
+    }
+
+    pub fn toggle_ahead(&mut self, deck: usize) {
+        self.decks[deck].ahead ^= true;
+    }
+
+    pub fn jump(&mut self, deck: usize, beats: f64) {
+        let d = &mut self.decks[deck];
+        if d.can_hop(beats) {
+            let by = beats * d.beat();
+            d.ring = d.ring.map(|r| Ring { end: r.end + by, ..r }).filter(|r| r.end <= d.limit() && r.end - r.len >= d.tape.oldest() as f64);
+            d.hop(d.pos + by);
+        }
     }
 
     pub fn set_brake(&mut self, on: bool) {
@@ -457,8 +653,8 @@ impl Booth {
             d.cues[cue] = Some(d.pos);
             return;
         };
-        d.left = Some((d.pos, SEAM));
-        (d.pos, d.ring) = (to, None);
+        d.hop(to);
+        d.ring = None;
         if !d.play {
             self.set_play(deck, true);
         }
@@ -469,7 +665,11 @@ impl Booth {
     }
 
     pub fn toggle_bass(&mut self, deck: usize) {
-        self.decks[deck].no_bass ^= true;
+        let d = &mut self.decks[deck];
+        d.no_bass = !d.no_bass && d.tones[2] > -1.;
+        if !d.no_bass {
+            d.tones[2] = d.tones[2].max(0.);
+        }
     }
 
     pub fn scratch(&mut self, deck: usize, seconds: Option<f64>) {
@@ -570,7 +770,9 @@ impl Booth {
             }
             Then::Join => self.listen(),
             Then::Load(deck, play) => {
+                let number = self.decks.iter().map(|d| d.number).max().unwrap_or(0) + 1;
                 self.decks[deck].clear(play);
+                self.decks[deck].number = number;
                 if self.match_new {
                     (self.decks[deck].sync, self.decks[1 - deck].sync) = (true, false);
                 }
@@ -697,9 +899,283 @@ impl Booth {
         }
     }
 
-    pub fn block(&mut self) {
-        self.at = std::time::Instant::now();
+    pub fn begins_at(&mut self, deck: usize, seconds: f32) {
+        let d = &mut self.decks[deck];
+        d.tape_from = f64::from(seconds) * SR;
+        d.played = d.pos + d.tape_from;
+    }
+
+    pub fn comes_from(&mut self, deck: usize, seconds: f32) -> f64 {
+        let ms = f64::from(seconds) * 1000.;
+        self.begins_at(deck, seconds - (REWIND_MS / 1000. - (FADE_IN + RESUMED - REWIND) as f64 / SR) as f32);
+        self.feed = Feed::Fetching;
+        ms
+    }
+
+    pub fn start_at(&mut self, deck: usize, seconds: f32) {
+        let d = &mut self.decks[deck];
+        let start = f64::from(seconds) * SR - d.tape_from;
+        if start > d.tape.oldest() as f64 && start < d.limit() - EDGE {
+            (d.pos, d.played) = (start, start + d.tape_from);
+        }
+    }
+
+    pub fn set_cues(&mut self, deck: usize, cues: &[f32]) {
+        let d = &mut self.decks[deck];
+        d.cues = std::array::from_fn(|i| cues.get(i).map(|c| f64::from(*c) * SR - d.tape_from));
+    }
+
+    pub fn heard(&self, deck: usize) -> (Option<f32>, &[u8]) {
+        let d = &self.decks[deck];
+        (d.tempo.found.then_some(d.tempo.beat), &d.heard)
+    }
+
+    pub fn play_script(&mut self, deck: usize, script: Script) {
+        let d = &mut self.decks[deck];
+        let done = script.steps.partition_point(|(at, _)| *at < d.time());
+        for (knob, points) in &script.lines {
+            if let Some(v) = value_at(points, d.time()) {
+                d.turn_knob(*knob, v);
+            }
+        }
+        d.script = Some((script, done));
+    }
+
+    pub fn mix_into(&mut self, to: usize, at: f32, begin: f32, shape: Option<Shape>) {
+        self.slide = None;
+        self.mix = Some(Mix { to, at, shape, begin, beats: -1., since: None });
+    }
+
+    pub fn take_over(&mut self) {
+        if self.mix.take().is_some()
+            && let Some([left, right]) = self.volumes.take()
+        {
+            self.fade = right / (left + right).max(0.01);
+        }
+        self.levels = [0.; Pad::ALL.len()];
+        self.decks.iter_mut().for_each(|d| {
+            d.script = None;
+            (d.grab, d.rest) = if d.drag.take().is_some() { (None, 0.) } else { (d.grab, 0.) };
+        });
+        if self.slow > 0. {
+            (self.slow, self.brake) = (0., false);
+        }
+    }
+
+    pub fn effects(&mut self, params: &Params) -> Params {
+        self.pads = params.pads;
+        let mut p = *params;
+        for (i, level) in self.levels.into_iter().enumerate() {
+            p.levels[i] = p.levels[i].max(level);
+        }
+        p
+    }
+
+    pub fn take_pads(&mut self) -> impl Iterator<Item = (usize, bool)> + use<> {
+        std::mem::take(&mut self.set_pads).into_iter().enumerate().filter_map(|(i, on)| on.map(|on| (i, on)))
+    }
+
+    fn follow_script(&mut self, deck: usize, passed: f64) {
+        let d = &mut self.decks[deck];
+        let Some((script, mut next)) = d.script.take() else { return };
+        if let Some(since) = d.drag {
+            let Some((_, Step::Scratch(moves))) = script.steps.get(next - 1) else { return };
+            let now = since + passed / SR;
+            let over = moves.last().is_none_or(|(at, _)| now > f64::from(*at));
+            let goal = value_at(moves, now as f32).filter(|_| !over).map(f64::from);
+            d.drag = (!over).then_some(now);
+            d.script = Some((script, next));
+            self.scratch(deck, goal);
+            return;
+        }
+        if d.rest > 0. {
+            d.rest -= passed / SR;
+            d.play = d.rest <= 0.;
+        }
+        let time = d.time();
+        if d.play {
+            for (knob, points) in &script.lines {
+                if let Some(v) = value_at(points, time).filter(|_| *knob != Knob::Speed || !d.sync) {
+                    d.turn_knob(*knob, v);
+                }
+            }
+        }
+        let main = self.main() == deck;
+        if let Some(v) = value_at(&script.fade, time).filter(|_| main && self.volumes.is_none()) {
+            self.fade = if deck == 0 { v } else { 1. - v };
+        }
+        while let Some((at, step)) = script.steps.get(next).filter(|(at, _)| *at <= time) {
+            next += 1;
+            let d = &mut self.decks[deck];
+            match step {
+                Step::Loop(beats) => d.set_loop(*beats),
+                Step::Jump(to) => {
+                    let to = f64::from(*to) * SR + f64::from(time - at) * SR - d.tape_from;
+                    if to >= d.tape.oldest() as f64 && to <= d.limit() - EDGE {
+                        d.ring = None;
+                        d.hop(to);
+                    }
+                }
+                Step::Match(on) if *on != d.sync => self.toggle_sync(deck),
+                Step::Lock(on) => d.lock = *on,
+                Step::Pad(pad, on) => self.set_pads[usize::from(*pad)] = Some(*on),
+                Step::Rest(seconds) => (d.play, d.rest) = (false, f64::from(*seconds)),
+                Step::Brake(seconds) => (self.brake, self.slow) = (true, f64::from(*seconds)),
+                Step::Scratch(_) => {
+                    d.drag = Some(0.);
+                    self.scratch(deck, Some(0.));
+                    break;
+                }
+                Step::Match(_) | Step::Load | Step::Next => {}
+            }
+        }
+        self.decks[deck].script = Some((script, next));
+    }
+
+    pub fn record(&mut self) {
+        self.recorder = Some(Recorder::new(self.decks.each_ref().map(|d| d.number)));
+    }
+
+    pub(super) fn whose(&self, deck: usize) -> (u32, f32, f32) {
+        let d = &self.decks[deck];
+        (d.number, d.time(), ((d.pos + d.tape_from) / SR) as f32)
+    }
+
+    pub(super) fn hands(&self, deck: usize) -> Hands {
+        let d = &self.decks[deck];
+        Hands {
+            knobs: Knob::ALL.map(|k| d.knob(k)),
+            play: d.play && d.tape.head > 0,
+            sync: d.sync,
+            lock: d.lock,
+            beats: d.ring.filter(|r| !r.held).map_or(0, |r| r.beats),
+        }
+    }
+
+    pub(super) fn hopped(&self, deck: usize) -> Option<(f32, f32)> {
+        self.decks[deck].jumped.map(|(to, at)| ((to / SR) as f32, (at / SR) as f32))
+    }
+
+    pub(super) fn grabbed(&self, deck: usize) -> Option<f32> {
+        self.decks[deck].grab.map(|(from, goal)| ((goal - from) / SR) as f32)
+    }
+
+    pub(super) fn fade(&self) -> f32 {
+        self.fade
+    }
+
+    pub(super) fn braking(&self) -> bool {
+        self.brake
+    }
+
+    pub(super) fn pads_on(&self) -> [bool; Pad::ALL.len()] {
+        self.pads
+    }
+
+    pub(super) fn main(&self) -> usize {
+        let [a, b] = &self.decks;
+        match (a.play && a.tape.head > 0, b.play && b.tape.head > 0) {
+            (true, false) => 0,
+            (false, true) => 1,
+            _ => usize::from(self.first_is_newer()),
+        }
+    }
+
+    fn first_is_newer(&self) -> bool {
+        self.decks[0].number > self.decks[1].number && self.decks[1].tape.head > 0
+    }
+
+    fn go_over(&mut self) {
+        let Some(mut m) = self.mix.take() else { return };
+        let (from, to) = (&self.decks[1 - m.to], &self.decks[m.to]);
+        let Some(since) = m.since else {
+            let late = f64::from(from.time() - m.at) * SR / from.beat();
+            let before = std::mem::replace(&mut m.beats, late);
+            let on_time = late >= 0. && (before < 0. || (late / PHRASE).floor() > (before / PHRASE).floor() || !from.play || from.rate == 0.);
+            if on_time && to.ready() {
+                self.begin(&mut m);
+            }
+            self.mix = Some(m);
+            return;
+        };
+        let beat = (to.played - since) / to.beat();
+        let Some(shape) = &m.shape else {
+            let over = !from.play || self.fade == m.to as f32;
+            if over { self.end_mix(m.to) } else { self.mix = Some(m) }
+            return;
+        };
+        let beat = beat as f32;
+        for knob in Knob::ALL {
+            for (deck, what) in [(1 - m.to, What::Out(knob)), (m.to, What::In(knob))] {
+                match shape.at(what, beat) {
+                    Some(v) if knob == Knob::Volume => self.volumes.get_or_insert([1.; 2])[deck] = v,
+                    Some(v) => self.decks[deck].turn_knob(knob, v),
+                    None => {}
+                }
+            }
+        }
+        for pad in Pad::ALL {
+            self.levels[pad as usize] = shape.at(What::All(pad), beat).unwrap_or(0.);
+        }
+        if let Some([left, right]) = self.volumes {
+            self.fade = right / (left + right).max(0.01);
+        }
+        if beat >= shape.beats { self.end_mix(m.to) } else { self.mix = Some(m) }
+    }
+
+    fn begin(&mut self, m: &mut Mix) {
+        let from = &self.decks[1 - m.to];
+        let to = &self.decks[m.to];
+        let speed = fold(to.beat() / from.beat() * from.speed);
+        let found = to.tempo.found && from.tempo.found && from.play;
+        let near = if m.shape.is_some() { (speed - 1.).abs() <= MATCHES } else { (speed / to.speed - 1.).abs() < 0.015 };
+        self.start_at(m.to, m.begin);
+        let from = &mut self.decks[1 - m.to];
+        from.played -= (m.beats / PHRASE).floor().max(0.) * PHRASE * from.beat();
+        from.sync = false;
+        (self.decks[m.to].sync, self.decks[m.to].pull) = (found && near, 0.);
         self.follow();
+        self.set_play(m.to, true);
+        if m.shape.is_some() {
+            self.volumes = Some([self.fade == 1., self.fade == 0.].map(|silent| if silent { 0. } else { 1. }));
+        }
+        m.since = Some(self.decks[m.to].played);
+    }
+
+    fn end_mix(&mut self, to: usize) {
+        let from = &mut self.decks[1 - to];
+        (from.play, from.ring, from.script, from.no_bass) = (false, None, None, false);
+        (from.tones, from.turn) = ([0.; 3], 0.);
+        let on = &mut self.decks[to];
+        (on.sync, on.pull) = (false, 0.);
+        on.ease = !on.script.as_ref().is_some_and(|(s, _)| s.lines.iter().any(|(k, _)| *k == Knob::Speed));
+        self.fade = to as f32;
+        (self.volumes, self.levels) = (None, [0.; Pad::ALL.len()]);
+    }
+
+    pub fn block(&mut self) {
+        let passed = self.at.elapsed().as_secs_f64().min(0.1) * SR;
+        self.block_after(passed);
+    }
+
+    pub(crate) fn block_after(&mut self, passed: f64) {
+        self.at = std::time::Instant::now();
+        if self.slow > 0. {
+            self.slow -= passed / SR;
+            self.brake = self.slow > 0.;
+        }
+        self.go_over();
+        (0..2).for_each(|deck| self.follow_script(deck, passed));
+        for d in self.decks.iter_mut().filter(|d| d.ease) {
+            d.speed += (1. - d.speed).clamp(-EASE, EASE);
+            d.ease = d.speed != 1.;
+        }
+        self.follow();
+        if let Some(mut recorder) = self.recorder.take() {
+            recorder.note(self, passed / SR);
+            self.recorder = Some(recorder);
+        }
+        self.decks.iter_mut().for_each(|d| d.jumped = None);
         let lead = self.decks[self.live].lead();
         match self.feed {
             _ if self.want.is_none() && self.needs_the_player() => self.hand_over(),
@@ -718,14 +1194,22 @@ impl Booth {
                 self.slide = None;
             }
         }
-        let turn = self.fade * std::f32::consts::FRAC_PI_2;
+        let sides = self.volumes.unwrap_or([1. - self.fade, self.fade]).map(|v| (v * std::f32::consts::FRAC_PI_2).sin());
         let brake = self.brake;
         let mut sum = [0.; 2];
-        for ((deck, gain), want) in self.decks.iter_mut().zip(&mut self.gains).zip([turn.cos(), turn.sin()]) {
-            let (y, g) = (deck.next(brake), gain.to(want));
+        self.phones = [0.; 2];
+        for ((deck, gain), side) in self.decks.iter_mut().zip(&mut self.gains).zip(sides) {
+            let (y, g) = (deck.next(brake), gain.to(side * deck.volume));
             sum = std::array::from_fn(|c| sum[c] + y[c] * g);
+            if deck.ahead {
+                self.phones = std::array::from_fn(|c| self.phones[c] + y[c]);
+            }
         }
         sum
+    }
+
+    pub fn phones_loud(&self) -> Frame {
+        self.phones.map(|v| v * self.volume)
     }
 
     pub fn loud(&mut self, x: Frame) -> Frame {
@@ -752,14 +1236,21 @@ impl Booth {
                 loop_beats: d.ring.map_or(0, |r| r.beats),
                 loop_size: d.ring.map_or(d.loop_size, |r| r.beats),
                 cues: std::array::from_fn(|i| d.cue(i).map(|c| ((c - d.pos) / SR) as f32)),
-                no_bass: d.no_bass,
+                no_bass: d.knob(Knob::Bass) == -1.,
+                tones: [Knob::High, Knob::Mid, Knob::Bass].map(|k| d.knob(k)),
                 filter: d.turn,
+                volume: d.volume,
+                lock: d.lock,
+                ahead: d.ahead,
+                can_hop: [-HOP_BEATS, HOP_BEATS].map(|b| d.can_hop(b)),
+                played: d.time(),
+                number: d.number,
                 level: d.level,
                 wave: std::array::from_fn(|i| d.tape.block(first + i as isize)),
                 wave_from: at.fract() as f32,
             }
         });
-        View { decks, live: self.live, fade: self.fade, sliding: self.slide.is_some(), brake: self.brake, at: self.at }
+        View { decks, live: self.live, fade: self.fade, sliding: self.slide.is_some() || self.volumes.is_some(), mixing: self.mix.as_ref().map(|m| Mixing { to: m.to, started: m.since.is_some() }), brake: self.brake, at: self.at }
     }
 }
 
@@ -831,7 +1322,7 @@ mod tests {
             let mut out = Vec::new();
             for n in 0..(seconds * SR) as usize {
                 if n % 480 == 0 {
-                    self.booth.block();
+                    self.booth.block_after(480.);
                 }
                 if n % 1440 == 0
                     && let Some(w) = self.booth.take_want()
@@ -1143,8 +1634,7 @@ mod tests {
 
     #[test]
     fn a_cue_point_brings_its_place_back_without_a_click() {
-        let hum = |n: usize| [(n as f32 * 0.02).sin() * 0.3; 2];
-        let mut room = Room::new(hum);
+        let mut room = Room::new(|n: usize| [(n as f32 * 0.02).sin() * 0.3; 2]);
         room.play(3.);
         room.booth.press_cue(0, 1);
         let marked = room.booth.decks[0].pos;
@@ -1180,6 +1670,175 @@ mod tests {
             room.play(0.5);
             assert!((level(&room.play(1.)) / before - 1.).abs() < 0.02);
         }
+    }
+
+    fn hum(hz: f64) -> impl Fn(usize) -> Frame {
+        move |n| [((n as f64 * hz / SR * std::f64::consts::TAU).sin() * 0.3) as f32; 2]
+    }
+
+    #[test]
+    fn a_set_mixes_two_songs_on_the_beat_by_itself() {
+        use super::super::script::Style;
+        for (bpm, follows) in [(125., true), (150., false)] {
+            let mut room = Room::new(kicks(120.));
+            room.play(12.);
+            room.load(1, bpm);
+            room.booth.mix_into(1, 20., 0., Some(Style::BassSwap.shape(16)));
+            let mut out = room.play(12.);
+            let mixing = room.booth.view();
+            assert_eq!(mixing.mixing, Some(Mixing { to: 1, started: true }));
+            assert_eq!((mixing.decks[1].playing, mixing.decks[1].sync), (true, follows));
+            out.extend(room.play(12.));
+            let view = room.booth.view();
+            assert_eq!((view.mixing, view.fade, view.decks[0].playing, view.decks[1].playing, view.decks[1].sync), (None, 1., false, true, false));
+            assert_eq!(view.decks[1].tones, [0.; 3]);
+            if follows {
+                steady(&out[..16 * RATE], 0.5);
+            }
+            room.play(30.);
+            assert_eq!(room.booth.view().decks[1].speed, 1.);
+            assert_eq!(room.booth.view().live, 1);
+            room.same_song(1, bpm);
+        }
+    }
+
+    #[test]
+    fn touching_a_deck_ends_the_automatic_mix_where_it_is() {
+        use super::super::script::Style;
+        let mut room = Room::new(kicks(120.));
+        room.play(12.);
+        room.load(1, 124.);
+        room.booth.mix_into(1, 20., 0., Some(Style::Blend.shape(32)));
+        while !room.booth.view().mixing.is_some_and(|m| m.started) {
+            room.play(0.5);
+        }
+        room.play(8.);
+        let before = room.booth.view().fade;
+        room.booth.take_over();
+        room.play(2.);
+        let view = room.booth.view();
+        assert!(view.mixing.is_none() && (0.4..0.6).contains(&view.fade) && (view.fade - before).abs() < 0.01, "{before} {}", view.fade);
+        assert!(view.decks.iter().all(|d| d.playing));
+    }
+
+    #[test]
+    fn the_pitch_can_stay_when_the_speed_changes() {
+        let pitch = |out: &[Frame]| out.windows(2).filter(|w| w[0][0] < 0. && w[1][0] >= 0.).count() as f64 / (out.len() as f64 / SR);
+        for speed in [0.85, 1.08] {
+            let mut room = Room::new(hum(440.));
+            room.booth.set_speed(0, 0.8);
+            room.play(6.);
+            room.booth.set_speed(0, speed);
+            room.play(0.5);
+            assert!((pitch(&room.play(1.)) - 440. * speed).abs() < 3.);
+            room.booth.toggle_lock(0);
+            room.play(0.5);
+            let out = room.play(1.);
+            assert!((pitch(&out) - 440.).abs() < 6., "{}", pitch(&out));
+            assert!(out.windows(2).all(|w| (w[1][0] - w[0][0]).abs() < 0.03), "no clicks");
+        }
+    }
+
+    #[test]
+    fn each_tone_knob_moves_its_own_part() {
+        for (knob, hz, other) in [(Knob::Bass, 60., 6000.), (Knob::Mid, 700., 60.), (Knob::High, 9000., 60.)] {
+            for (hz, turn, left) in [(hz, -1., 0.0..0.1), (hz, 1., 1.8..2.1), (other, -1., 0.9..1.1)] {
+                let mut room = Room::new(hum(hz));
+                room.play(1.);
+                let before = level(&room.play(0.5));
+                room.booth.turn_knob(0, knob, turn);
+                room.play(0.5);
+                let now = level(&room.play(0.5)) / before;
+                assert!(left.contains(&now), "{knob:?} {turn} at {hz} Hz: {now}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_jump_moves_whole_beats_and_only_inside_the_recording() {
+        let mut room = Room::new(kicks(120.));
+        room.play(12.);
+        assert_eq!(room.booth.view().decks[0].can_hop, [true, false]);
+        let (pos, beats) = (room.booth.decks[0].pos, room.booth.decks[0].beats());
+        room.booth.jump(0, HOP_BEATS);
+        assert_eq!(room.booth.decks[0].pos, pos);
+        room.booth.jump(0, -HOP_BEATS);
+        assert!((beats - room.booth.decks[0].beats() - HOP_BEATS).abs() < 1e-6);
+        assert!(room.booth.view().decks[0].can_hop[1]);
+        steady(&room.play(4.), 0.5);
+    }
+
+    #[test]
+    fn headphones_hear_a_deck_the_room_does_not() {
+        let mut room = Room::new(hum(300.));
+        room.play(1.);
+        room.booth.set_fade(1.);
+        room.booth.toggle_ahead(0);
+        room.play(0.5);
+        let mut heard = (0f32, 0f32);
+        for _ in 0..RATE / 10 {
+            let x = room.player.frame();
+            let y = room.booth.run(x);
+            heard = (heard.0.max(y[0].abs()), heard.1.max(room.booth.phones[0].abs()));
+        }
+        assert!(heard.0 < 1e-3 && heard.1 > 0.25, "{heard:?}");
+    }
+
+    #[test]
+    fn a_recorded_mix_plays_again_the_same_way() {
+        let mut room = Room::new(kicks(120.));
+        room.booth.record();
+        room.play(9.);
+        room.booth.set_filter(0, 0.4);
+        room.play(1.);
+        room.booth.toggle_loop(0);
+        room.play(4.1);
+        room.booth.toggle_loop(0);
+        room.booth.set_filter(0, 0.);
+        room.booth.scratch(0, Some(0.));
+        room.booth.scratch(0, Some(-0.3));
+        room.play(0.3);
+        room.booth.scratch(0, None);
+        room.play(1.);
+        room.load(1, 126.);
+        room.play(9.);
+        room.booth.toggle_sync(1);
+        room.booth.set_play(1, true);
+        room.play(1.);
+        room.booth.slide(8);
+        room.play(6.);
+        room.booth.set_play(0, false);
+        room.booth.set_filter(1, -0.5);
+        room.play(3.);
+        let takes = room.booth.recorder.take().unwrap().finish();
+        assert_eq!(takes.len(), 2);
+        let kinds: Vec<_> = takes[0].script.steps.iter().map(|(_, s)| std::mem::discriminant(s)).collect();
+        let expect = [Step::Loop(4), Step::Loop(0), Step::Scratch(vec![]), Step::Load, Step::Next].map(|s| std::mem::discriminant(&s));
+        assert_eq!(kinds, expect, "{:?}", takes[0].script.steps);
+        assert!(takes[0].script.fade.len() < 12 && takes[0].script.lines.len() == 1, "{:?}", takes[0].script);
+
+        let mut again = Room::new(kicks(120.));
+        let [first, second] = [0, 1].map(|i| takes[i].script.clone());
+        again.booth.play_script(0, first.clone());
+        again.play(9.5);
+        assert!((again.booth.view().decks[0].filter - 0.4).abs() < 0.02);
+        again.play(1.5);
+        assert_eq!((again.booth.view().decks[0].loop_beats, again.booth.view().decks[0].filter > 0.38), (4, true));
+        while again.booth.view().decks[0].played < first.first(&Step::Load).unwrap() {
+            again.play(0.05);
+        }
+        assert_eq!(again.booth.view().decks[0].filter, 0.);
+        again.load(1, 126.);
+        while again.booth.view().decks[1].loading || again.booth.view().live == 0 {
+            again.play(0.05);
+        }
+        again.booth.play_script(1, second);
+        again.booth.mix_into(1, first.first(&Step::Next).unwrap(), takes[1].begin, None);
+        let out = again.play(22.);
+        steady(&out[RATE..], 0.5);
+        let view = again.booth.view();
+        assert_eq!((view.mixing, view.fade, view.decks[0].playing, view.decks[1].playing), (None, 1., false, true));
+        assert!((view.decks[1].filter + 0.5).abs() < 0.02, "{}", view.decks[1].filter);
     }
 
     #[test]

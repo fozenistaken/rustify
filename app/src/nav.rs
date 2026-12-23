@@ -9,7 +9,6 @@ pub enum Route {
     Search(String),
     Settings,
     Profile,
-    Equalizer,
     Dj,
 }
 

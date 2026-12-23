@@ -28,12 +28,16 @@ pub struct Prefs {
     pub eq_off: bool,
     pub dj: bool,
     pub dj_labels: DjLabels,
+    pub dj_middle: DjLabels,
     pub dj_hide_keys: bool,
     pub dj_match: bool,
     pub dj_slide: u8,
     pub dj_loop: u8,
     pub dj_range: u8,
     pub dj_keys: BTreeMap<String, String>,
+    pub dj_midi: BTreeMap<String, String>,
+    pub dj_more: bool,
+    pub dj_phones: Option<String>,
     pub overlay: bool,
     pub update_told: Option<String>,
     pub overlay_at: Option<(f32, f32)>,
@@ -42,9 +46,9 @@ pub struct Prefs {
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DjLabels {
     #[default]
-    Both,
-    Icons,
+    #[serde(alias = "Both")]
     Names,
+    Icons,
 }
 
 fn same_bands<'de, D: serde::Deserializer<'de>>(from: D) -> Result<[f32; BANDS.len()], D::Error> {
@@ -172,6 +176,8 @@ mod tests {
         assert!(old.lib_grid && !old.start_with_windows && !old.close_to_tray);
         assert!(!old.notify_track_change && !old.open_side_on_play);
         assert_eq!((old.zoom(), old.cache_mb), (100, 0));
+        let both: Prefs = serde_json::from_str(r#"{"dj_labels":"Both","pins":["x"]}"#).unwrap();
+        assert_eq!((both.dj_labels, both.pins.len()), (DjLabels::Names, 1));
         let odd = Prefs { zoom_pct: 37, ..Default::default() };
         assert_eq!(odd.zoom(), 100);
         assert_eq!(Prefs { zoom_pct: 115, ..Default::default() }.zoom(), 115);
