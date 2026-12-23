@@ -456,23 +456,23 @@ impl Tempo {
     fn measure(&mut self) {
         let mean = self.hits.iter().sum::<f32>() / self.hits.len() as f32;
         let hits: Vec<f32> = self.hits.iter().map(|h| h - mean).collect();
-        let score = |lag: usize| hits.iter().zip(&hits[lag..]).map(|(a, b)| a * b).sum::<f32>() / (hits.len() - lag) as f32;
+        let room = hits.len() * 3 / 4;
+        let scores: Vec<f32> = (0..=room + 1).map(|lag| hits.iter().zip(&hits[lag..]).map(|(a, b)| a * b).sum::<f32>() / (hits.len() - lag) as f32).collect();
+        let score = |lag: f32| mix(scores[lag as usize], scores[lag as usize + 1], lag.fract());
+        let agree = |len: f32, beats: &[f32]| beats.iter().map(|b| b * len).filter(|lag| *lag <= room as f32).map(score).sum::<f32>();
         let per_hop = HOP as f32 / SR;
-        let lags = (60. / 170. / per_hop) as usize..=(60. / 80. / per_hop) as usize;
-        let near = |lag: usize| (-((lag as f32 * per_hop / DEFAULT_BEAT).log2() / 0.7).powi(2)).exp();
-        let Some(best) = lags.max_by(|a, b| (score(*a) * near(*a)).total_cmp(&(score(*b) * near(*b)))) else { return };
-        let whole = score(0);
-        if whole < 1e-9 || score(best) < whole * 0.15 {
+        let (shortest, longest) = (60. / 170. / per_hop, 60. / 80. / per_hop);
+        let near = |len: f32| (-((len * per_hop / DEFAULT_BEAT).log2() / 0.7).powi(2)).exp();
+        let best_of = |from: f32, to: f32, steps: usize, worth: &dyn Fn(f32) -> f32| {
+            (0..=steps).map(|i| mix(from, to, i as f32 / steps as f32)).max_by(|a, b| worth(*a).total_cmp(&worth(*b))).unwrap_or(from)
+        };
+        let mut len = best_of(shortest, longest, ((longest - shortest) * 4.) as usize, &|len| agree(len, &[1., 2., 3., 4.]) * near(len));
+        let clearest = [1., 2., 4.].map(|beats| agree(len, &[beats])).into_iter().fold(0., f32::max);
+        if scores[0] < 1e-9 || clearest < scores[0] * 0.15 {
             return;
         }
-        let mut len = peak(best, score);
-        for beats in [2., 4., 8.] {
-            let middle = (len * beats).round() as usize;
-            if middle + 4 > hits.len() * 7 / 10 {
-                break;
-            }
-            let Some(best) = (middle - 3..=middle + 3).max_by(|a, b| score(*a).total_cmp(&score(*b))) else { break };
-            len = peak(best, score) / beats;
+        if 4.1 * len < room as f32 {
+            len = best_of(len * 0.98, len * 1.02, 40, &|len| agree(len, &[4.]));
         }
         let beat = len * per_hop;
         if self.found && (beat / self.beat - 1.).abs() > 0.03 && self.doubts < 3 {
