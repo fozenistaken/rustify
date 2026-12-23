@@ -125,7 +125,7 @@ pub fn page_key(route: &Route) -> Option<String> {
         Route::Album(id) => ("album", id.as_str()),
         Route::Artist(id) => ("artist", id.as_str()),
         Route::Show(id) => ("show", id.as_str()),
-        Route::Home | Route::Search(_) | Route::Settings | Route::Profile => return None,
+        Route::Home | Route::Search(_) | Route::Settings | Route::Profile | Route::Equalizer | Route::Dj => return None,
     };
     Some(format!("page-{kind}-{id}"))
 }

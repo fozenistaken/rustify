@@ -282,6 +282,7 @@ pub async fn run(http: reqwest::Client, ctl: async_channel::Receiver<Control>, o
             }
         };
         backoff = Duration::from_secs(1);
+        crate::effects::player_started(child.as_ref().and_then(Child::id));
         let _ = out.send(Update::Health(Health::Running)).await;
         match session(ws, child.as_ref().and_then(Child::id), &http, &ctl, &out).await {
             Ended::Shutdown => {

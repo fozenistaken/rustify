@@ -13,6 +13,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, SetForegroun
 pub enum Action {
     Show,
     Quit,
+    Overlay,
 }
 
 const SHOW_ID: &str = "rustify-show";
@@ -51,7 +52,7 @@ fn add_icon(icon: Option<Icon>) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn hwnd(window: &Window) -> Option<isize> {
+pub fn hwnd(window: &Window) -> Option<isize> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
         _ => None,

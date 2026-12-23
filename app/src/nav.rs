@@ -9,6 +9,8 @@ pub enum Route {
     Search(String),
     Settings,
     Profile,
+    Equalizer,
+    Dj,
 }
 
 impl Route {
@@ -62,6 +64,10 @@ impl History {
         self.back.push(std::mem::replace(&mut self.current, r));
         self.forward.clear();
         true
+    }
+
+    pub fn previous(&self) -> Option<&Route> {
+        self.back.last()
     }
 
     pub fn can_back(&self) -> bool {

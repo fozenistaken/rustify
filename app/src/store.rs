@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
+use crate::effects::dsp::BANDS;
 
 const MAX_RECENT: usize = 10;
 
@@ -20,10 +23,39 @@ pub struct Prefs {
     pub zoom_pct: u16,
     pub cache_mb: u32,
     pub client_id: Option<String>,
+    #[serde(deserialize_with = "same_bands")]
+    pub eq: [f32; BANDS.len()],
+    pub eq_off: bool,
+    pub dj: bool,
+    pub dj_labels: DjLabels,
+    pub dj_hide_keys: bool,
+    pub dj_match: bool,
+    pub dj_slide: u8,
+    pub dj_loop: u8,
+    pub dj_range: u8,
+    pub dj_keys: BTreeMap<String, String>,
+    pub overlay: bool,
+    pub update_told: Option<String>,
+    pub overlay_at: Option<(f32, f32)>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DjLabels {
+    #[default]
+    Both,
+    Icons,
+    Names,
+}
+
+fn same_bands<'de, D: serde::Deserializer<'de>>(from: D) -> Result<[f32; BANDS.len()], D::Error> {
+    Ok(Vec::deserialize(from)?.try_into().unwrap_or_default())
 }
 
 pub const ZOOMS: [u16; 3] = [90, 100, 115];
 pub const CACHES: [u32; 3] = [1024, 2048, 5120];
+pub const DJ_SLIDES: [u8; 4] = [4, 8, 16, 32];
+pub const DJ_LOOPS: [u8; 5] = [1, 2, 4, 8, 16];
+pub const DJ_RANGES: [u8; 3] = [8, 16, 50];
 
 fn path() -> Option<PathBuf> {
     crate::system::app_dir().map(|d| d.join(crate::system::PREFS_FILE))
@@ -74,6 +106,18 @@ impl Prefs {
         if CACHES.contains(&self.cache_mb) { self.cache_mb } else { CACHES[0] }
     }
 
+    pub fn slide_beats(&self) -> u8 {
+        if DJ_SLIDES.contains(&self.dj_slide) { self.dj_slide } else { 4 }
+    }
+
+    pub fn loop_beats(&self) -> u8 {
+        if DJ_LOOPS.contains(&self.dj_loop) { self.dj_loop } else { 4 }
+    }
+
+    pub fn speed_range(&self) -> u8 {
+        if DJ_RANGES.contains(&self.dj_range) { self.dj_range } else { 16 }
+    }
+
     pub fn pinned(&self, uri: &str) -> bool {
         self.pins.iter().any(|p| p == uri)
     }
@@ -116,6 +160,10 @@ mod tests {
         let old: Prefs = serde_json::from_str(r#"{"pins":["x"]}"#).unwrap();
         assert_eq!(old.pins, ["x"]);
         assert!(old.recent_searches.is_empty());
+        let six_bands: Prefs = serde_json::from_str(r#"{"pins":["x"],"eq":[1,2,3,4,5,6]}"#).unwrap();
+        assert_eq!((six_bands.pins.len(), six_bands.eq), (1, [0.; 10]));
+        let kept = Prefs { eq: [1.5; 10], ..Default::default() };
+        assert_eq!(serde_json::from_str::<Prefs>(&serde_json::to_string(&kept).unwrap()).unwrap(), kept);
     }
 
     #[test]

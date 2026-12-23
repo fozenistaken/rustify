@@ -29,6 +29,7 @@ unicode-segmentation = "=1.14.0"
 anyhow = "=1.0.105"
 keyring-core = "=1.1.0"
 tray-icon = "=0.28.0"
+global-hotkey = "=0.11.0"
 librespot-core = "=0.8.0"
 aes = "=0.9.4"
 ctr = "=0.10.1"
@@ -37,17 +38,19 @@ pbkdf2 = "=0.13.0"
 sha1 = "=0.11.0"
 # librespot-core 0.8.0 takes its random source from rand 0.9.
 rand = "0.9"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 http = "1"
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
-image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "=1.1.0"
 tauri-winrt-notification = "=0.8.1"
 raw-window-handle = "=0.6.2"
-windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+wasapi = "=0.28.0"
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }

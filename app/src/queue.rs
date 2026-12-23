@@ -1,9 +1,17 @@
+use crate::web_api::library::Track;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Held {
     pub uri: String,
     pub name: String,
     pub artists: String,
     pub cover: Option<String>,
+}
+
+impl From<&Track> for Held {
+    fn from(t: &Track) -> Self {
+        Self { uri: t.uri.clone(), name: t.name.clone(), artists: t.artist_line(), cover: t.art.clone().or_else(|| t.cover.clone()) }
+    }
 }
 
 struct Handed {

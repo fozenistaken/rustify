@@ -42,6 +42,7 @@ pub enum Request {
     LoadProfile,
     InstallPlayer,
     OpenUpdate,
+    InstallUpdate(crate::update::Installer),
     SaveKey(String),
     ClientIdChanged,
 }
@@ -73,7 +74,9 @@ pub enum Msg {
     Profile(Profile),
     ProfileFailed(String),
     InstallProgress(f32),
-    Update(String),
+    Update(crate::update::Found),
+    UpdateProgress(f32),
+    UpdateStarted(Result<(), String>),
     PlayerInstalled(Result<(), String>),
     KeySaved(Result<(), String>),
 }
@@ -118,8 +121,12 @@ async fn serve(requests: async_channel::Receiver<Request>, out: async_channel::S
     if !crate::web_api::offline() {
         let (http, out) = (http.clone(), out.clone());
         tokio::spawn(async move {
-            if let Some(version) = crate::update::check(&http).await {
-                let _ = out.send(Msg::Update(version)).await;
+            crate::update::remove_old_download();
+            loop {
+                if let Some(found) = crate::update::check(&http).await {
+                    let _ = out.send(Msg::Update(found)).await;
+                }
+                tokio::time::sleep(crate::update::EVERY).await;
             }
         });
     }
@@ -167,6 +174,16 @@ async fn serve(requests: async_channel::Receiver<Request>, out: async_channel::S
             }
             Request::OpenUpdate => {
                 let _ = crate::web_api::auth::open_browser(crate::update::DOWNLOAD_PAGE);
+            }
+            Request::InstallUpdate(installer) => {
+                let (http, out) = (http.clone(), out.clone());
+                tokio::spawn(async move {
+                    let progress = |p| {
+                        let _ = out.try_send(Msg::UpdateProgress(p));
+                    };
+                    let res = crate::update::install(&http, &installer, progress).await.map_err(|e| e.to_string());
+                    let _ = out.send(Msg::UpdateStarted(res)).await;
+                });
             }
             Request::InstallPlayer => {
                 let (http, out, ctl) = (http.clone(), out.clone(), ctl_tx.clone());
@@ -325,7 +342,7 @@ async fn web(api: WebApi, req: Request, out: async_channel::Sender<Msg>) {
                 Route::Album(id) => api.album(id, sink).await,
                 Route::Show(id) => api.show(id, sink).await,
                 Route::Artist(id) => api.artist(id).await.map(sink),
-                Route::Home | Route::Search(_) | Route::Settings | Route::Profile => Ok(()),
+                Route::Home | Route::Search(_) | Route::Settings | Route::Profile | Route::Equalizer | Route::Dj => Ok(()),
             };
             match res {
                 Ok(()) => {

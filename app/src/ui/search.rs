@@ -1,9 +1,11 @@
 use gpui::{AnimationExt, AnyElement, Context, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, Window, anchored, deferred, div, prelude::*};
 
+use super::dj_crate::SongDrag;
 use super::shell::Shell;
 use super::{art, icon, label, theme};
 use super::zoom::{px, unpx};
 use crate::nav::Route;
+use crate::queue::Held;
 use crate::web_api::library::{Card, Track};
 
 const BAR_W: f32 = 420.;
@@ -233,7 +235,7 @@ impl Shell {
         let search_focus = self.search.read(cx).focus_handle(cx);
         let focused = search_focus.is_focused(window);
         let lines = self.search_lines(cx);
-        let open = focused && self.search_open && !lines.is_empty();
+        let open = focused && self.search_open && !lines.is_empty() && !cx.has_active_drag();
         let live = open || window.is_window_active();
         let room = (unpx(window.viewport_size().height) - TOP - MARGIN).max(BAR_H);
         let full = height(&lines).min(room);
@@ -242,7 +244,7 @@ impl Shell {
         let hl = self.search_hl;
 
         let typed = !self.search.read(cx).text().is_empty();
-        let hide_keys = self.model.read(cx).prefs.hide_shortcuts;
+        let hide_keys = self.model.read(cx).prefs.hide_shortcuts || self.at_booth(cx);
         let (focus, clear_focus) = (search_focus.clone(), search_focus);
         let pill = div()
             .id("search")
@@ -359,7 +361,15 @@ impl Shell {
             .when(lit, |d| d.bg(theme::selected()))
             .hover(|s| s.bg(theme::selected()));
         let picked = item.clone();
-        let row = row.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.pick_search(picked.clone(), false, cx)));
+        let row = match &item {
+            Item::Track(t) if self.at_booth(cx) => {
+                let focus = self.search.read(cx).focus_handle(cx);
+                row.on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&focus, cx))
+                    .on_drag(SongDrag(Held::from(t)), SongDrag::ghost)
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_search(picked.clone(), false, cx)))
+            }
+            _ => row.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.pick_search(picked.clone(), false, cx))),
+        };
         match item {
             Item::Recent(q) => {
                 let gone = q.clone();

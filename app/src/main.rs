@@ -3,6 +3,8 @@
 mod assets;
 mod backend;
 mod cache;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod effects;
 #[expect(dead_code)]
 mod jam;
 mod nav;
@@ -30,7 +32,7 @@ fn main() {
     let backend = backend::start();
     application().with_assets(assets::Assets).run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            if ui::overlay::is_all_that_is_open(cx) {
                 cx.quit();
             }
         })
@@ -41,8 +43,10 @@ fn main() {
         app_menu(cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
         let (tx, rx) = async_channel::unbounded();
+        let overlay_key = ui::overlay::global_key(tx.clone());
         tray::listen(tx);
         cx.spawn(async move |cx| {
+            let _overlay_key = overlay_key;
             while let Ok(action) = rx.recv().await {
                 match action {
                     tray::Action::Show => {
@@ -54,6 +58,7 @@ fn main() {
                         tray::show();
                         cx.update(|cx| cx.quit());
                     }
+                    tray::Action::Overlay => cx.update(ui::overlay::toggle),
                 }
             }
         })

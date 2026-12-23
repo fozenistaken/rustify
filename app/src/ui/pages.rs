@@ -139,6 +139,8 @@ impl Shell {
             Route::Search(q) => (self.search_page(&q, window, cx), true),
             Route::Settings => (self.settings_page(cx), true),
             Route::Profile => (self.profile_page(cx), true),
+            Route::Equalizer => (self.equalizer_page(window, cx), false),
+            Route::Dj => (self.dj_page(window, cx), false),
             Route::Artist(_) => (self.artist_page(&route, cx), true),
             r => (self.track_page(&r, window, cx), false),
         }
@@ -353,8 +355,7 @@ impl Shell {
             .on_click(cx.listener(move |this, _, _, cx| {
                 if playing {
                     this.model.update(cx, |m, cx| {
-                        let cmds = m.playback.set_playing(!running, super::now_ms());
-                        m.send(cmds);
+                        m.toggle_play();
                         cx.notify();
                     });
                 } else {

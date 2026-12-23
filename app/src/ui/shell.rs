@@ -104,7 +104,7 @@ impl LibSort {
 
 actions!(
     shell,
-    [PlayPause, Next, Prev, VolumeUp, VolumeDown, Mute, ToggleShuffle, ToggleRepeat, LikeSong, FocusSearch, FindInPage, Back, Forward, GoHome, GoLiked, GoSettings, TogglePanel, ToggleQueue, ToggleLibrary, ShowKeys, Dismiss]
+    [PlayPause, Next, Prev, VolumeUp, VolumeDown, Mute, ToggleShuffle, ToggleRepeat, LikeSong, FocusSearch, FindInPage, Back, Forward, GoHome, GoLiked, GoSettings, TogglePanel, ToggleQueue, ToggleEffects, GoEqualizer, GoDj, ToggleOverlay, ToggleLibrary, ShowKeys, Dismiss]
 );
 
 const CONTEXT: &str = "Shell";
@@ -112,17 +112,19 @@ const MAC: bool = cfg!(target_os = "macos");
 const TRAFFIC_LIGHTS_W: f32 = 68.;
 
 const NAV_W: f32 = 70.;
+const SPECTRUM_FRAME: Duration = Duration::from_millis(33);
 
 pub fn bind_keys(cx: &mut gpui::App) {
-    let free = Some("Shell && !TextInput && !Menu");
+    let free = Some("Shell && !TextInput && !Menu && !Booth && !Asking");
+    let moves = Some("Shell && !TextInput && !Menu && !Asking");
     let any = Some(CONTEXT);
     cx.bind_keys([
         KeyBinding::new("space", PlayPause, free),
         KeyBinding::new("m", Mute, free),
-        KeyBinding::new(primary!("right"), Next, free),
-        KeyBinding::new(primary!("left"), Prev, free),
-        KeyBinding::new(primary!("up"), VolumeUp, free),
-        KeyBinding::new(primary!("down"), VolumeDown, free),
+        KeyBinding::new(primary!("right"), Next, moves),
+        KeyBinding::new(primary!("left"), Prev, moves),
+        KeyBinding::new(primary!("up"), VolumeUp, moves),
+        KeyBinding::new(primary!("down"), VolumeDown, moves),
         KeyBinding::new(primary!("s"), ToggleShuffle, any),
         KeyBinding::new(primary!("r"), ToggleRepeat, any),
         KeyBinding::new("alt-shift-b", LikeSong, any),
@@ -136,6 +138,10 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("alt-shift-r", TogglePanel, any),
         KeyBinding::new("alt-shift-q", ToggleQueue, any),
         KeyBinding::new("alt-shift-l", ToggleLibrary, any),
+        KeyBinding::new("alt-shift-e", ToggleEffects, any),
+        KeyBinding::new("alt-shift-t", GoEqualizer, any),
+        KeyBinding::new("alt-shift-d", GoDj, any),
+        KeyBinding::new("alt-shift-o", ToggleOverlay, any),
         KeyBinding::new(primary!(","), GoSettings, any),
         KeyBinding::new("f1", ShowKeys, any),
         KeyBinding::new("escape", Dismiss, any),
@@ -147,7 +153,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
 pub struct Shell {
     pub(super) model: Entity<Model>,
     bar: Entity<PlayerBar>,
-    side: Entity<Side>,
+    pub(super) side: Entity<Side>,
     pub(super) search: Entity<TextInput>,
     pub(super) filter: Entity<TextInput>,
     pub(super) lib_filter: LibFilter,
@@ -184,6 +190,9 @@ pub struct Shell {
     pub(super) lib_open: bool,
     pub(super) lib_pick: super::Popover,
     pub(super) inputs: super::setup::Inputs,
+    pub(super) pads_held: super::effects::Held,
+    pub(super) equalizer: super::equalizer::Equalizer,
+    pub(super) desk: super::dj_page::Desk,
 }
 
 impl Shell {
@@ -193,6 +202,10 @@ impl Shell {
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
             let copied = active.then(|| cx.read_from_clipboard().and_then(|c| c.text())).flatten();
+            if !active {
+                this.release_pads(cx);
+                this.release_booth(cx);
+            }
             this.model.update(cx, |m, cx| {
                 m.window_active = active;
                 if active {
@@ -220,7 +233,10 @@ impl Shell {
             }
         })
         .detach();
-        model.update(cx, |m, _| m.refresh_setup());
+        model.update(cx, |m, _| {
+            m.refresh_setup();
+            m.fx_changed();
+        });
         super::zoom::set(model.read(cx).prefs.zoom());
         if model.read(cx).prefs.start_with_windows {
             std::thread::spawn(|| crate::system::set(true));
@@ -281,9 +297,25 @@ impl Shell {
             }
         })
         .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SPECTRUM_FRAME).await;
+                let drawn = this.update(cx, |this: &mut Self, cx| {
+                    this.model.update(cx, |m, cx| m.dj_tick(cx));
+                    if this.spectrum_moves(cx) {
+                        cx.notify();
+                    }
+                });
+                if drawn.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let requests = backend.requests.clone();
         let stopped = backend.stopped.clone();
         cx.on_app_quit(move |_, _| {
+            crate::effects::stop();
             let _ = requests.try_send(Request::Shutdown);
             let stopped = stopped.clone();
             async move {
@@ -298,6 +330,7 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        super::overlay::follow(&model, cx);
         let bar = cx.new(|cx| PlayerBar::new(model.clone(), cx));
         let side = cx.new(|cx| Side::new(model.clone(), cx));
         let search = cx.new(|cx| TextInput::new("What do you want to play?", cx));
@@ -368,6 +401,9 @@ impl Shell {
             lib_open: true,
             lib_pick: super::Popover::default(),
             inputs: super::setup::Inputs::new(cx),
+            pads_held: Default::default(),
+            equalizer: Default::default(),
+            desk: Default::default(),
         }
     }
 
@@ -380,12 +416,35 @@ impl Shell {
     }
 
     fn shortcuts(&self, root: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        root.key_context(if self.menu.is_some() { "Shell Menu" } else { CONTEXT })
+        let context = if self.menu.is_some() { "Shell Menu" } else if self.desk.asking.is_some() { "Shell Asking" } else if self.at_booth(cx) { "Shell Booth" } else { CONTEXT };
+        root.key_context(context)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_key_up(cx.listener(|this, e: &gpui::KeyUpEvent, _, cx| {
+                this.pad_up(&e.keystroke.key, cx);
+                this.booth_key_up(&e.keystroke.key, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoDj, _, cx| {
+                this.model.update(cx, |m, cx| {
+                    m.toggle_dj();
+                    cx.notify();
+                })
+            }))
+            .on_action(cx.listener(|_, _: &ToggleOverlay, _, cx| cx.defer(super::overlay::toggle)))
+            .on_action(cx.listener(|this, _: &ToggleEffects, _, cx| {
+                this.model.update(cx, |m, cx| {
+                    m.toggle_fx();
+                    cx.notify();
+                })
+            }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
             .on_action(cx.listener(|this, _: &ShowKeys, window, cx| this.toggle_keys(window, cx)))
             .on_action(cx.listener(|this, _: &GoSettings, _, cx| this.go(Route::Settings, cx)))
+            .on_action(cx.listener(|this, _: &GoEqualizer, _, cx| {
+                if crate::effects::AVAILABLE {
+                    this.go(Route::Equalizer, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleQueue, _, cx| {
                 this.model.update(cx, |m, cx| {
                     m.show_side(super::SideTab::Queue);
@@ -399,8 +458,8 @@ impl Shell {
             }))
             .on_action(cx.listener(|this, _: &PlayPause, _, cx| {
                 this.player(cx, |m| {
-                    let playing = !m.playback.playing();
-                    m.playback.set_playing(playing, super::now_ms()).into_iter().collect()
+                    m.toggle_play();
+                    Vec::new()
                 })
             }))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.player(cx, |m| {
@@ -425,6 +484,10 @@ impl Shell {
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 if this.dialog.is_some() {
+                    return;
+                }
+                if this.at_booth(cx) {
+                    this.focus_crate(window, cx);
                     return;
                 }
                 let f = this.search.read(cx).focus_handle(cx);
@@ -453,10 +516,9 @@ impl Shell {
     }
 
     fn nudge_volume(&mut self, by: i16, cx: &mut Context<Self>) {
-        self.player(cx, |m| {
-            let v = (i16::from(m.playback.volume) + by).clamp(0, 100) as u8;
-            m.playback.volume = v;
-            vec![Command::SetVolume { volume: v }]
+        self.model.update(cx, |m, cx| {
+            m.set_volume((i16::from(m.playback.volume) + by).clamp(0, 100) as u8, true);
+            cx.notify();
         })
     }
 
@@ -538,7 +600,7 @@ impl Shell {
     pub(super) fn play(&self, context: Option<String>, uris: Vec<String>, track: String, cx: &mut Context<Self>) {
         self.model.update(cx, |m, cx| {
             m.play_in(context, uris, track);
-            if m.prefs.open_side_on_play && !(m.side_open && m.side_tab == super::SideTab::Playing) {
+            if m.dj.is_none() && m.prefs.open_side_on_play && !(m.side_open && m.side_tab == super::SideTab::Playing) {
                 m.show_side(super::SideTab::Playing);
                 cx.notify();
             }
@@ -554,14 +616,7 @@ impl Shell {
                 "Open Spotify on your phone, tap the speaker icon and pick Rustify.".into(),
                 None,
             ),
-            Health::Running | Health::Starting | Health::NotInstalled | Health::NoKey => {
-                let version = m.update.as_ref()?;
-                return Some(self.card(
-                    &format!("Rustify {version} is out"),
-                    "Download it and open the file. Your settings and sign-in stay.".into(),
-                    Some(("Download".into(), Request::OpenUpdate)),
-                ));
-            }
+            Health::Running | Health::Starting | Health::NotInstalled | Health::NoKey => return None,
             Health::Expired => (
                 "Soloist has expired",
                 m.setup.install_error().unwrap_or("Spotify's player stops working after about 90 days.").to_owned(),
@@ -683,6 +738,39 @@ impl Shell {
             .child(self.nav_button("forward", "forward", can_forward, true, cx))
     }
 
+    fn update_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let m = self.model.read(cx);
+        let found = m.update.as_ref()?;
+        let text = match m.updating {
+            Some(done) if done < 1. => format!("Updating {:.0}%", done * 100.),
+            Some(_) => "Restarting".into(),
+            None => format!("Update to {}", found.version),
+        };
+        Some(
+            div()
+                .id("top-update")
+                .occlude()
+                .h(px(32.))
+                .px(px(14.))
+                .mr(px(4.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .rounded_full()
+                .bg(theme::accent())
+                .active(|s| s.opacity(0.85))
+                .cursor_pointer()
+                .tooltip(super::tip("Restarts Rustify. Your settings and sign-in stay"))
+                .child(label(text, 13., FontWeight::BOLD, theme::on_accent()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.model.update(cx, |m, cx| {
+                        m.start_update();
+                        cx.notify();
+                    })
+                })),
+        )
+    }
+
     fn top_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let control = |id: &'static str, name: &str, area: WindowControlArea| {
             div()
@@ -705,6 +793,7 @@ impl Shell {
             .when(at_home, |d| d.bg(theme::selected()))
             .on_click(cx.listener(|this, _, _, cx| this.go(Route::Home, cx)));
         let arrows = self.nav_arrows(cx);
+        let update = self.update_button(cx);
         div()
             .h(px(56.))
             .flex_none()
@@ -756,6 +845,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(4.))
+                    .children(update)
+                    .child(
+                        super::library::icon_button("top-overlay", "overlay")
+                            .occlude()
+                            .when(self.model.read(cx).prefs.overlay, |d| d.bg(theme::selected()))
+                            .on_click(|_, _, cx| cx.defer(super::overlay::toggle)),
+                    )
                     .when(!MAC, |d| {
                         d.child(control("win-min", "win-min", WindowControlArea::Min).hover(|s| s.bg(theme::selected())))
                         .child(
@@ -779,6 +875,9 @@ impl Render for Shell {
         self.model.update(cx, |m, _| m.covers.new_frame());
         let route_now = self.model.read(cx).history.current().clone();
         self.heroes.frame(&route_now, window);
+        if route_now != Route::Dj {
+            self.leave_booth(window, cx);
+        }
         self.profile.frame();
         self.lib_pick.frame();
         let notice = self.notice(cx);
@@ -825,8 +924,11 @@ impl Render for Shell {
         }
         let lib = if self.lib_open { self.library_panel(window, cx).into_any_element() } else { self.library_rail(cx).into_any_element() };
         let add_join = add && self.lib_open;
-        let dev_join = self.model.read(cx).side_open && self.model.read(cx).devices_open;
-        let dev_visible = if dev_join { super::side::devices_visible(self.model.read(cx)) } else { 0. };
+        let dev_visible = match self.model.read(cx) {
+            m if m.side_open && m.devices_open => super::side::devices_visible(m),
+            m if m.side_open && m.fx_open => super::effects::VISIBLE,
+            _ => 0.,
+        };
         let menu = self.menu_layer(cx);
         let dialog = self.dialog_layer(window, cx);
         if window.focused(cx).is_none() {

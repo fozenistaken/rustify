@@ -155,8 +155,8 @@ pub fn remove_old_players() {
     }
 }
 
-async fn download(http: &reqwest::Client, to: &Path, progress: &mut impl FnMut(f32)) -> Result<()> {
-    let mut res = http.get(DOWNLOAD_URL).timeout(DOWNLOAD_TIMEOUT).send().await?.error_for_status()?;
+pub(crate) async fn download(http: &reqwest::Client, url: &str, to: &Path, progress: &mut impl FnMut(f32)) -> Result<()> {
+    let mut res = http.get(url).timeout(DOWNLOAD_TIMEOUT).send().await?.error_for_status()?;
     let total = res.content_length().filter(|&n| n > 0);
     let mut file = tokio::fs::File::create(to).await?;
     let (mut got, mut shown) = (0u64, 0u64);
@@ -179,7 +179,7 @@ pub async fn install_player(http: &reqwest::Client, mut progress: impl FnMut(f32
     let temp = std::env::temp_dir().join(format!("rustify-player-{}", std::process::id()));
     std::fs::create_dir_all(&temp)?;
     let archive = temp.join(DOWNLOAD_URL.rsplit('/').next().unwrap_or_default());
-    let res = match download(http, &archive, &mut progress).await {
+    let res = match download(http, DOWNLOAD_URL, &archive, &mut progress).await {
         Ok(()) => unpack_into(&archive, &target).await,
         Err(e) => Err(anyhow!("Download failed: {e}")),
     };

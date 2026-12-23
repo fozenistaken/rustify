@@ -128,6 +128,7 @@ impl Shell {
             .child(section("Display"))
             .child(self.choice_row("set-zoom", "Zoom", zoom, cx))
             .child(self.switch_row("set-side", "Show Now playing when a song starts", p.open_side_on_play, |p| p.open_side_on_play = !p.open_side_on_play, cx))
+            .child(self.switch_row("set-overlay", "Overlay above other windows", p.overlay, |p| p.overlay = !p.overlay, cx))
             .child(self.switch_row("set-keys", "Show keyboard shortcuts", !p.hide_shortcuts, |p| p.hide_shortcuts = !p.hide_shortcuts, cx))
             .child(self.switch_row("set-notify", "Notification on song change", p.notify_track_change, |p| p.notify_track_change = !p.notify_track_change, cx))
             .child(section("Playback"))
@@ -135,6 +136,20 @@ impl Shell {
                 p.autoplay_off = !p.autoplay_off;
                 p.radio_asked = false;
             }, cx))
+            .when(crate::effects::AVAILABLE, |d| d.child(self.switch_row("set-dj", "DJ decks", p.dj, |p| p.dj = !p.dj, cx)))
+            .when(crate::effects::AVAILABLE && !p.dj, |d| {
+                d.child(label("Spotify's rules don't let apps mix songs, and it may block your Spotify app. Turn this on at your own risk.", 12., FontWeight::NORMAL, theme::text_2()))
+            })
+            .when(crate::effects::AVAILABLE && p.dj, |d| {
+                d.child(
+                    div().flex().items_center().justify_between().gap(px(16.)).py(px(6.)).child(label("Deck buttons, keys and mixing", 14., FontWeight::NORMAL, theme::text())).child(
+                        super::setup::button("set-dj-more", "Open", false).self_center().on_click(cx.listener(|this, _, _, cx| {
+                            this.show_dj_settings(true, cx);
+                            this.go(crate::nav::Route::Dj, cx);
+                        })),
+                    ),
+                )
+            })
             .child(section("Startup and window"))
             .child(self.switch_row("set-start", START_LABEL, p.start_with_windows, |p| p.start_with_windows = !p.start_with_windows, cx))
             .child(self.switch_row("set-tray", TRAY_LABEL, p.close_to_tray, |p| p.close_to_tray = !p.close_to_tray, cx))

@@ -20,6 +20,15 @@ browser inside. You need Spotify Premium.
 - Starts and joins Jams.
 - Has a keyboard shortcut for almost everything (Settings lists them), a tray icon and song notifications.
 
+**In the next version:**
+
+- Effects and a 10-band equalizer (Windows).
+- A small player that stays on top of other windows and opens when you point at it.
+- DJ decks (Windows): beat matching, loops, cue points, scratching, and keys you can change. They are off until you turn
+  them on in Settings, because Spotify's [developer policy](https://developer.spotify.com/policy) does not allow apps to
+  mix songs. Use them at your own risk.
+- Updates with one click.
+
 There are no lyrics yet, and search shows at most 10 results of each kind, which is Spotify's limit for personal apps.
 
 ## Performance
@@ -50,7 +59,7 @@ The downloads are not signed, so your system warns you the first time:
 You can check a download against `SHA256SUMS.txt` on the
 [release page](https://github.com/fozenistaken/rustify/releases/latest), or [build it yourself](CONTRIBUTING.md).
 
-**Update:** Rustify tells you when a new version is out. Download it and open it over the old one.
+**Update:** 0.1.0 opens the download page. From the next version, press **Update** at the top of Rustify when it appears: it installs and reopens by itself, and keeps your settings and sign-in. On macOS the button opens the download page.
 
 **Uninstall:** on Windows, use Settings > Apps. It also removes your settings and saved sign-ins. Spotify's player keeps
 its own folder, `%LOCALAPPDATA%\soloist`, which you can delete.

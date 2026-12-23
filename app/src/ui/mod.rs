@@ -37,11 +37,19 @@ macro_rules! primary {
 
 pub mod add;
 pub mod dialog;
+pub mod dj;
+mod dj_crate;
+mod dj_keys;
+mod dj_page;
+mod dj_scene;
+pub mod effects;
+pub mod equalizer;
 pub mod jam;
 pub mod keys;
 pub mod leave;
 pub mod library;
 pub mod menu;
+pub mod overlay;
 pub mod pages;
 pub mod pills;
 pub mod hero;
@@ -69,7 +77,7 @@ use zoom::px;
 use crate::backend::{Msg, Request};
 use crate::cache::{COVER_SWEEP, Covers};
 use crate::nav::{History, Route};
-use crate::player::Command;
+use crate::player::{Command, Event};
 use crate::player::soloist::Update;
 use crate::state::Playback;
 use crate::player::Position;
@@ -100,6 +108,8 @@ pub enum SideTab {
     Recent,
 }
 
+const VOLUME_ECHOES: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub struct Model {
     pub playback: Playback,
     pub me: Option<Me>,
@@ -116,6 +126,9 @@ pub struct Model {
     pub notice: Option<String>,
     pub side_open: bool,
     pub devices_open: bool,
+    pub fx_open: bool,
+    pub dj: Option<dj::Dj>,
+    pub fx: crate::effects::dsp::Params,
     pub add_open: bool,
     dismissed: Option<(gpui::Point<gpui::Pixels>, std::time::Instant)>,
     in_playlist: HashSet<(String, String)>,
@@ -125,11 +138,13 @@ pub struct Model {
     deleting: HashSet<String>,
     unliked: HashMap<String, (usize, Track)>,
     pub gone: Vec<(Route, usize, Track)>,
-    side_for_devices: bool,
+    side_for_sheet: bool,
     pub go_to: Option<Route>,
     pub unmute_to: Option<u8>,
+    volume_asked: Option<Instant>,
     pub side_tab: SideTab,
     pub prefs: crate::store::Prefs,
+    pub overlay_shown: bool,
     pub remote: Option<Remote>,
     pub devices: Vec<Device>,
     pub devices_error: Option<String>,
@@ -148,7 +163,8 @@ pub struct Model {
     pub covers: Covers,
     sweeper: Option<gpui::Task<()>>,
     pub setup: setup::State,
-    pub update: Option<String>,
+    pub update: Option<crate::update::Found>,
+    pub updating: Option<f32>,
     requests: async_channel::Sender<Request>,
 }
 
@@ -167,6 +183,7 @@ fn image_format(bytes: &[u8]) -> ImageFormat {
 
 impl Model {
     pub fn new(requests: async_channel::Sender<Request>) -> Self {
+        let prefs = crate::store::Prefs::load();
         Self {
             playback: Playback::default(),
             me: None,
@@ -183,6 +200,9 @@ impl Model {
             notice: None,
             side_open: true,
             devices_open: false,
+            fx_open: false,
+            dj: None,
+            fx: Default::default(),
             add_open: false,
             dismissed: None,
             in_playlist: HashSet::new(),
@@ -192,11 +212,13 @@ impl Model {
             deleting: HashSet::new(),
             unliked: HashMap::new(),
             gone: Vec::new(),
-            side_for_devices: false,
+            side_for_sheet: false,
             go_to: None,
             unmute_to: None,
+            volume_asked: None,
             side_tab: SideTab::default(),
-            prefs: crate::store::Prefs::load(),
+            prefs,
+            overlay_shown: false,
             remote: None,
             devices: Vec::new(),
             devices_error: None,
@@ -216,6 +238,7 @@ impl Model {
             sweeper: None,
             setup: Default::default(),
             update: None,
+            updating: None,
             requests,
         }
     }
@@ -243,7 +266,7 @@ impl Model {
         let remaining = duration - self.playback.position_at(now);
         let current = self.playback.uri().map(str::to_owned);
         if let Some(uri) = self.held.due(remaining, current.as_deref(), now) {
-            self.send([Command::AddToQueue { uri }]);
+            self.send_raw([Command::AddToQueue { uri }]);
         }
     }
 
@@ -252,10 +275,14 @@ impl Model {
         let upcoming: Vec<&str> = self.playback.upcoming.iter().map(|q| q.item.uri.as_str()).collect();
         let skips = self.held.ready_skips(&upcoming, now);
         self.held.sync(self.playback.uri(), &upcoming, now);
-        self.send(std::iter::repeat_n(Command::SkipNext, skips));
+        self.send_raw(std::iter::repeat_n(Command::SkipNext, skips));
     }
 
     pub fn skip_next(&mut self) {
+        if self.dj_waits() {
+            self.load_next();
+            return;
+        }
         let current = self.playback.uri().map(str::to_owned);
         match self.held.for_skip(current.as_deref(), now_ms()) {
             Some(uri) => {
@@ -267,6 +294,12 @@ impl Model {
     }
 
     pub fn jump_held(&mut self, index: usize) {
+        if self.dj_waits() {
+            if let Some(song) = self.held.items().get(index).cloned() {
+                self.load_song(song, None);
+            }
+            return;
+        }
         let current = self.playback.uri().map(str::to_owned);
         if let Some(uri) = self.held.jump(index, current.as_deref(), now_ms()) {
             self.send([Command::AddToQueue { uri }]);
@@ -274,6 +307,12 @@ impl Model {
     }
 
     pub fn skip_to(&mut self, index: usize) {
+        if self.dj_waits() {
+            if let Some(song) = self.playback.upcoming.get(index).map(|q| dj::held(&q.item)) {
+                self.load_song(song, None);
+            }
+            return;
+        }
         if index >= self.playback.upcoming.len() {
             return;
         }
@@ -292,14 +331,19 @@ impl Model {
         }
     }
 
-    pub fn send(&self, cmds: impl IntoIterator<Item = Command>) {
-        for c in cmds {
-            self.request(if self.remote.is_some() { Request::Remote(c) } else { Request::Player(c) });
-        }
-    }
-
     pub fn play_in(&mut self, context: Option<String>, uris: Vec<String>, track: String) {
+        if self.dj_waits() {
+            if context.is_some() || uris.len() > 1 {
+                self.dj.iter_mut().for_each(|d| d.new_list());
+            }
+            self.dj_takes(self.known_song(&track), move |m| m.play_in(context, uris, track));
+            return;
+        }
         let lone = context.is_none() && uris.len() == 1 && uris[0] == track;
+        if lone && self.dj.is_some() {
+            self.send_raw([Command::Play { uri: Some(track) }]);
+            return;
+        }
         if lone && !self.prefs.autoplay_off && !self.jam_live() {
             let sign_in = !self.prefs.radio_asked;
             if sign_in {
@@ -344,7 +388,9 @@ impl Model {
             p.shuffle = r.options.shuffle;
             p.repeat = r.options.repeat;
             p.upcoming.clear();
-            if let Some(v) = r.volume {
+            if let Some(v) = r.volume
+                && !self.volume_asked.is_some_and(|t| t.elapsed() < VOLUME_ECHOES)
+            {
                 p.volume = v;
             }
             if changed {
@@ -409,25 +455,30 @@ impl Model {
     }
 
     pub fn load_current(&mut self) {
+        self.fx_changed();
         let route = self.history.current().clone();
         match &route {
             Route::Home => self.request(Request::LoadHome),
-            Route::Search(_) | Route::Settings => {}
+            Route::Search(_) | Route::Settings | Route::Equalizer | Route::Dj => {}
             Route::Profile => {
                 self.profile_error = None;
                 self.request(Request::LoadProfile);
             }
             r => {
-                self.page_errors.remove(r);
-                if !self.pages.get(r).is_some_and(|p| p.complete) || matches!(r, Route::Liked | Route::Playlist(_)) {
-                    self.request(Request::LoadPage(r.clone()));
-                }
+                self.load_page(r);
                 if !matches!(r, Route::Liked)
                     && let Some(uri) = self.pages.get(r).map(|p| p.header.uri.clone())
                 {
                     self.check_saved(uri);
                 }
             }
+        }
+    }
+
+    pub fn load_page(&mut self, route: &Route) {
+        self.page_errors.remove(route);
+        if !self.pages.get(route).is_some_and(|p| p.complete) || matches!(route, Route::Liked | Route::Playlist(_)) {
+            self.request(Request::LoadPage(route.clone()));
         }
     }
 
@@ -473,6 +524,17 @@ impl Model {
         Some((at, track))
     }
 
+    pub fn start_update(&mut self) {
+        let Some(found) = self.update.as_ref().filter(|_| self.updating.is_none()) else { return };
+        match found.installer.clone() {
+            Some(installer) => {
+                self.request(Request::InstallUpdate(installer));
+                self.updating = Some(0.);
+            }
+            None => self.request(Request::OpenUpdate),
+        }
+    }
+
     pub fn toggle_mute(&mut self) -> Command {
         let v = match self.unmute_to.take() {
             Some(v) if self.playback.volume == 0 => v,
@@ -482,7 +544,17 @@ impl Model {
             }
         };
         self.playback.volume = v;
+        self.volume_asked = Some(Instant::now());
         Command::SetVolume { volume: v }
+    }
+
+    pub fn set_volume(&mut self, volume: u8, settled: bool) {
+        let changed = std::mem::replace(&mut self.playback.volume, volume) != volume;
+        self.unmute_to = None;
+        self.volume_asked = Some(Instant::now());
+        if if self.remote.is_some() { settled } else { changed } {
+            self.send([Command::SetVolume { volume }]);
+        }
     }
 
     pub fn remember_search(&mut self, q: &str) {
@@ -505,11 +577,9 @@ impl Model {
             self.close_devices();
             return;
         }
+        self.close_fx();
         self.devices_open = true;
-        if !self.side_open {
-            self.side_open = true;
-            self.side_for_devices = true;
-        }
+        self.open_side_for_sheet();
         self.request(Request::LoadDevices);
     }
 
@@ -524,19 +594,31 @@ impl Model {
 
     pub fn close_devices(&mut self) {
         self.devices_open = false;
-        if std::mem::take(&mut self.side_for_devices) {
+        self.close_side_for_sheet();
+    }
+
+    fn open_side_for_sheet(&mut self) {
+        if !self.side_open {
+            self.side_open = true;
+            self.side_for_sheet = true;
+        }
+    }
+
+    fn close_side_for_sheet(&mut self) {
+        if std::mem::take(&mut self.side_for_sheet) {
             self.side_open = false;
         }
     }
 
     pub fn close_side(&mut self) {
+        self.close_fx();
         self.side_open = false;
         self.devices_open = false;
-        self.side_for_devices = false;
+        self.side_for_sheet = false;
     }
 
     pub fn show_side(&mut self, tab: SideTab) {
-        self.side_for_devices = false;
+        self.side_for_sheet = false;
         if self.side_open && self.side_tab == tab {
             self.side_open = false;
         } else {
@@ -692,7 +774,14 @@ impl Model {
     pub fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
         match msg {
             Msg::Player(Update::Event(ev)) => {
+                let volume = self.playback.volume;
+                let tells_volume = matches!(ev, Event::PlaybackState(_) | Event::VolumeChanged { .. });
                 let changed = self.playback.apply(ev);
+                if tells_volume && self.dj.is_none() && self.volume_asked.is_some_and(|t| t.elapsed() < VOLUME_ECHOES) {
+                    self.playback.volume = volume;
+                } else if tells_volume {
+                    self.player_volume_is(volume);
+                }
                 self.sync_queue();
                 if changed {
                     self.announce_track();
@@ -704,7 +793,20 @@ impl Model {
                 }
             }
             Msg::Player(Update::Health(h)) => self.playback.health = h,
-            Msg::Update(version) => self.update = Some(version),
+            Msg::Update(found) => {
+                if self.prefs.update_told.as_ref() != Some(&found.version) {
+                    crate::system::toast(format!("Rustify {} is out", found.version), "Press Update at the top of Rustify".into());
+                    self.prefs.update_told = Some(found.version.clone());
+                    self.prefs.save();
+                }
+                self.update = Some(found);
+            }
+            Msg::UpdateProgress(done) => self.updating = self.updating.map(|_| done),
+            Msg::UpdateStarted(Ok(())) => cx.quit(),
+            Msg::UpdateStarted(Err(why)) => {
+                self.updating = None;
+                self.handle(Msg::Notice(format!("Could not update Rustify. {why}")), cx);
+            }
             Msg::Player(Update::PairingEnded) => self.playback.pairing_ended = true,
             Msg::Cover(url, bytes) => {
                 let format = image_format(&bytes);
@@ -869,6 +971,7 @@ pub fn keycap(text: impl Into<gpui::SharedString>) -> Div {
         .flex_none()
         .h(px(20.))
         .px(px(6.))
+        .pb(px(2.))
         .flex()
         .items_center()
         .rounded(px(6.))

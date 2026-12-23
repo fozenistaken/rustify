@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, Image, IntoElement, ParentElement, Pixels, Render,
+    AnyElement, Context, Entity, Focusable, FontWeight, Image, IntoElement, ParentElement, Pixels, Render,
     Styled, Window, div, prelude::*,
 };
 
@@ -18,8 +18,8 @@ use crate::queue::Held;
 
 
 const QUEUED: &str = "Next in queue";
-const DEV_HEAD: f32 = 36.;
-const DEV_PAD: f32 = 16.;
+pub(super) const DEV_HEAD: f32 = 36.;
+pub(super) const DEV_PAD: f32 = 16.;
 const DEV_ROW: f32 = 52.;
 const DEV_MAX: f32 = 320.;
 
@@ -46,7 +46,7 @@ pub fn group_queue(upcoming: &[QueueEntry]) -> Vec<(&'static str, Vec<&QueueEntr
     groups
 }
 
-fn rail_button(id: &'static str, name: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+pub(super) fn rail_button(id: &'static str, name: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .size(px(36.))
@@ -81,7 +81,7 @@ struct HeldDrag {
     name: gpui::SharedString,
 }
 
-struct DragGhost(gpui::SharedString);
+pub(super) struct DragGhost(pub(super) gpui::SharedString);
 
 impl Render for DragGhost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -90,13 +90,15 @@ impl Render for DragGhost {
 }
 
 pub struct Side {
-    model: Entity<Model>,
+    pub(super) model: Entity<Model>,
     was_open: bool,
     moved: Option<std::time::Instant>,
     last_tab: SideTab,
     came_from: f32,
     held_gone: Leavings<Held>,
     held_rows: Rc<RefCell<Vec<Pixels>>>,
+    pub(super) controls: super::effects::Controls,
+    pub(super) records: super::dj_crate::Crate,
 }
 
 const FOLD_TOP: f32 = 18.;
@@ -111,7 +113,18 @@ impl Side {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         let was_open = model.read(cx).side_open;
         let last_tab = model.read(cx).side_tab;
-        Self { model, was_open, moved: None, last_tab, came_from: 0., held_gone: Leavings::default(), held_rows: Rc::default() }
+        let records = super::dj_crate::Crate::new(cx);
+        Self {
+            model,
+            was_open,
+            moved: None,
+            last_tab,
+            came_from: 0.,
+            held_gone: Leavings::default(),
+            held_rows: Rc::default(),
+            controls: Default::default(),
+            records,
+        }
     }
 
     fn tabs(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -239,6 +252,39 @@ impl Side {
             }));
         let overlays = [Some(self.fold_button(false, cx)), self.art_morph(false, morphing, cx)].into_iter().flatten().collect();
         side_frame("side-w", RAIL_W, super::menu::slide(body, "side-rail-in", -8., 0.), overlays)
+    }
+
+    fn crate_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let search = rail_button("crate-rail-search", "search", false).on_click(cx.listener(|this, _, window, cx| {
+            this.model.update(cx, |m, cx| {
+                m.side_open = true;
+                cx.notify();
+            });
+            window.focus(&this.records.search.read(cx).focus_handle(cx), cx);
+        }));
+        let body = div()
+            .w(px(RAIL_W))
+            .h_full()
+            .pt(px(FOLD_TOP + 36. + 8.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(search);
+        side_frame("side-w", RAIL_W, super::menu::slide(body, "crate-rail-in", -8., 0.), vec![self.fold_button(false, cx)])
+    }
+
+    fn open_frame(&self, panel: gpui::Div, morphing: bool, cx: &mut Context<Self>) -> AnyElement {
+        let art = if self.at_crate(cx) { None } else { self.art_morph(true, morphing, cx) };
+        let overlays = [Some(self.fold_button(true, cx)), art].into_iter().flatten().collect();
+        div()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(side_frame("side-w", super::shell::SIDE_W, panel, overlays)))
+            .child(self.devices(cx))
+            .child(self.effects_sheet(cx))
+            .child(super::player_bar::follow_mouse(cx, Self::drag_controls))
+            .into_any_element()
     }
 
     fn remove_held(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -495,9 +541,14 @@ impl Render for Side {
         if morphing {
             window.request_animation_frame();
         }
-        let morphing = morphing && tab_now == SideTab::Playing;
+        let booth = self.at_crate(cx);
+        let morphing = morphing && tab_now == SideTab::Playing && !booth;
         if !open {
-            return self.rail(morphing, cx).into_any_element();
+            return if booth { self.crate_rail(cx).into_any_element() } else { self.rail(morphing, cx).into_any_element() };
+        }
+        if booth {
+            let panel = self.crate_panel(window, cx);
+            return self.open_frame(panel, false, cx);
         }
         let has_item = self.model.read(cx).playback.item.is_some();
         let tab = self.model.read(cx).side_tab;
@@ -571,16 +622,7 @@ impl Render for Side {
                 self.came_from,
                 0.,
             ));
-        div()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().child({
-                let overlays = [Some(self.fold_button(true, cx)), self.art_morph(true, morphing, cx)].into_iter().flatten().collect();
-                side_frame("side-w", super::shell::SIDE_W, panel, overlays)
-            }))
-            .child(self.devices(cx))
-            .into_any_element()
+        self.open_frame(panel, morphing, cx)
     }
 }
 

@@ -8,6 +8,14 @@ pub fn set(percent: u16) -> bool {
     PERCENT.swap(percent, Relaxed) != percent
 }
 
+pub fn larger<T>(by: f32, build: impl FnOnce() -> T) -> T {
+    let was = PERCENT.load(Relaxed);
+    PERCENT.store((f32::from(was) * by).round() as u16, Relaxed);
+    let built = build();
+    PERCENT.store(was, Relaxed);
+    built
+}
+
 pub fn px(design: f32) -> Pixels {
     scale(design, PERCENT.load(Relaxed))
 }

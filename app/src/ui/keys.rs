@@ -22,7 +22,7 @@ const LEFT: [(&str, &str); 11] = [
     ("Like the playing song", concat!(option!(), " + Shift + B")),
 ];
 
-const RIGHT: [(&str, &str); 12] = [
+const RIGHT: [(&str, &str); 13] = [
     ("Search", concat!(command!(), " + K")),
     ("Find in this list", concat!(command!(), " + F")),
     ("Back", concat!(option!(), " + Left")),
@@ -31,11 +31,14 @@ const RIGHT: [(&str, &str); 12] = [
     ("Liked Songs", concat!(option!(), " + Shift + S")),
     ("Queue", concat!(option!(), " + Shift + Q")),
     ("Right panel", concat!(option!(), " + Shift + R")),
+    ("Overlay", concat!(option!(), " + Shift + O")),
     ("Your Library", concat!(option!(), " + Shift + L")),
     ("New playlist", concat!(command!(), " + N")),
     ("Settings", concat!(command!(), " + ,")),
     ("Close what is open", "Esc"),
 ];
+
+const EFFECTS: [(&str, &str); 4] = [("DJ decks", concat!(option!(), " + Shift + D")), ("Equalizer", concat!(option!(), " + Shift + T")), ("Effects", concat!(option!(), " + Shift + E")), ("Tap or hold an effect", "1 to 6")];
 
 fn column(rows: &[(&'static str, &'static str)]) -> gpui::Div {
     div().flex_1().flex().flex_col().gap(px(10.)).children(rows.iter().map(|(what, keys)| {
@@ -53,7 +56,7 @@ pub(super) fn list() -> gpui::Div {
         .flex()
         .flex_col()
         .gap(px(18.))
-        .child(div().flex().gap(px(40.)).child(column(&LEFT)).child(column(&RIGHT)))
+        .child(div().flex().gap(px(40.)).child(column(&if crate::effects::AVAILABLE { [&LEFT[..], &EFFECTS].concat() } else { LEFT.to_vec() })).child(column(&RIGHT)))
         .child(label("A right-click menu shows its own keys; they work while it is open.", 13., FontWeight::NORMAL, theme::text_2()))
 }
 
@@ -66,20 +69,28 @@ impl Shell {
         let (command, other) = if cfg!(target_os = "macos") { (mods.platform, mods.control) } else { (mods.control, mods.platform) };
         let only = |ctrl: bool, shift: bool| command == ctrl && mods.shift == shift && !mods.alt && !other;
         let used = if only(false, false) {
-            self.press_menu_key(key, window, cx)
+            self.answer_key(key, cx) || self.press_menu_key(key, window, cx) || (self.focus.is_focused(window) && (self.booth_key(key, cx) || self.pad_down(key, cx) || self.mute_at_booth(key, cx)))
         } else if only(true, false) && key == "n" {
             self.new_playlist(cx)
         } else if only(false, true) && matches!(key, "left" | "right") {
             self.seek_by(if key == "left" { -SEEK_MS } else { SEEK_MS }, cx);
             true
         } else if only(false, true) {
-            self.press_menu_key(&format!("shift-{key}"), window, cx)
+            self.press_menu_key(&format!("shift-{key}"), window, cx) || (self.focus.is_focused(window) && self.clear_cue_key(key, cx))
         } else {
             false
         };
         if used {
             cx.stop_propagation();
         }
+    }
+
+    fn mute_at_booth(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let mute = key == "m" && self.at_booth(cx);
+        if mute {
+            self.player(cx, |m| vec![m.toggle_mute()]);
+        }
+        mute
     }
 
     fn new_playlist(&mut self, cx: &mut Context<Self>) -> bool {
@@ -98,14 +109,15 @@ impl Shell {
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.take().is_some() || self.menu.take().is_some() || self.confirm_row.take().is_some() {
+        if self.desk.asking.take().is_some() || self.dialog.take().is_some() || self.menu.take().is_some() || self.confirm_row.take().is_some() {
         } else if self.profile.open || self.lib_pick.open {
             self.profile.open = false;
             self.lib_pick.open = false;
-        } else if self.model.read(cx).add_open || self.model.read(cx).devices_open {
+        } else if self.model.read(cx).add_open || self.model.read(cx).devices_open || self.model.read(cx).fx_open {
             self.model.update(cx, |m, cx| {
                 m.add_open = false;
                 m.close_devices();
+                m.close_fx();
                 cx.notify();
             });
         }
