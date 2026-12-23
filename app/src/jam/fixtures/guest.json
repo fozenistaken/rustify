@@ -1,0 +1,58 @@
+{
+  "timestamp": "1797086532517",
+  "session_id": "f520ea1d4f5a435afd161c0ac9bcf4c7",
+  "join_session_token": "token1",
+  "join_session_url": "hm://social-connect/v2/sessions/join/token1",
+  "session_owner_id": "user1",
+  "session_members": [
+    {
+      "joined_timestamp": "1797086531775",
+      "id": "user2",
+      "username": "user3",
+      "display_name": "host",
+      "image_url": "https://i.scdn.co/image/img1",
+      "large_image_url": "https://i.scdn.co/image/img2",
+      "is_listening": true,
+      "is_controlling": true,
+      "playbackControl": "LISTEN_AND_CONTROL",
+      "is_current_user": true
+    },
+    {
+      "joined_timestamp": "1797086485617",
+      "id": "user1",
+      "username": "user4",
+      "display_name": "guest",
+      "image_url": "https://i.scdn.co/image/img3",
+      "large_image_url": "https://i.scdn.co/image/img4",
+      "is_listening": true,
+      "is_controlling": true,
+      "playbackControl": "LISTEN_AND_CONTROL"
+    }
+  ],
+  "join_session_uri": "spotify:socialsession:token1",
+  "is_session_owner": false,
+  "is_listening": true,
+  "is_controlling": true,
+  "initialSessionType": "REMOTE",
+  "hostActiveDeviceId": "device1",
+  "maxMemberCount": 32,
+  "active": true,
+  "queue_only_mode": false,
+  "wifi_broadcast": false,
+  "host_device_info": {
+    "device_id": "device1",
+    "output_device_info": {
+      "output_device_type": "BLUETOOTH",
+      "device_name": "Device 1"
+    },
+    "device_name": "Device 1",
+    "device_type": "COMPUTER",
+    "is_group": false
+  },
+  "redirectCommands": true,
+  "is_paused": false,
+  "user_capabilities": {
+    "invite": true
+  },
+  "session_config": {}
+}

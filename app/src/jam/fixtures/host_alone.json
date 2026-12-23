@@ -1,0 +1,45 @@
+{
+  "timestamp": "1797085572253",
+  "session_id": "9b18bc7ab7295e88a997ae6dd9156665",
+  "join_session_token": "token2",
+  "join_session_url": "hm://social-connect/v2/sessions/join/token2",
+  "session_owner_id": "user2",
+  "session_members": [
+    {
+      "joined_timestamp": "1797085571713",
+      "id": "user2",
+      "username": "user3",
+      "display_name": "host",
+      "image_url": "https://i.scdn.co/image/img1",
+      "large_image_url": "https://i.scdn.co/image/img2",
+      "is_listening": true,
+      "is_controlling": true,
+      "playbackControl": "LISTEN_AND_CONTROL",
+      "is_current_user": true
+    }
+  ],
+  "join_session_uri": "spotify:socialsession:token2",
+  "is_session_owner": true,
+  "is_listening": true,
+  "is_controlling": true,
+  "initialSessionType": "REMOTE",
+  "hostActiveDeviceId": "device2",
+  "maxMemberCount": 32,
+  "active": true,
+  "queue_only_mode": false,
+  "wifi_broadcast": true,
+  "host_device_info": {
+    "device_id": "device2",
+    "device_name": "Device 2",
+    "device_type": "SPEAKER",
+    "is_group": false
+  },
+  "is_paused": false,
+  "user_capabilities": {
+    "invite": true,
+    "remove_participants": true,
+    "manage_participant_settings": true
+  },
+  "session_config": {},
+  "requires_jam_lens": true
+}

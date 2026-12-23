@@ -1,0 +1,90 @@
+# Tests every push and pull request. A tag such as v0.1.0 also builds the downloads and puts them in a draft release,
+# which stays hidden until someone presses "Publish release" on GitHub.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: macos-26
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Metal Toolchain
+        if: runner.os == 'macOS'
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: Test
+        working-directory: app
+        run: cargo test --locked
+
+      - name: Check that the tag is the version
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" app/Cargo.toml
+
+      - name: Build
+        if: github.ref_type == 'tag'
+        run: |
+          (cd app && cargo build --release --locked)
+          python3 packaging/notices.py ${{ matrix.target }} dist/THIRD-PARTY.txt
+
+      - name: Windows installer
+        if: github.ref_type == 'tag' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" packaging\windows.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: macOS disk image
+        if: github.ref_type == 'tag' && runner.os == 'macOS'
+        run: sh packaging/macos.sh "${GITHUB_REF_NAME#v}"
+
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/Rustify-Setup.exe
+            dist/Rustify.dmg
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd files && sha256sum Rustify-Setup.exe Rustify.dmg > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" files/* --draft --verify-tag --title "Rustify ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md

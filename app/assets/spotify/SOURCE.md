@@ -1,0 +1,1 @@
+The Spotify logo, icon and like icon in this folder are official Spotify brand assets from developer.spotify.com/documentation/design (2024 packs), used per its rules: full logo >= 70 px on black, no recolouring beyond Spotify Green. They only show that content comes from Spotify. The app icon (`assets/app.svg`, `app.ico`, `tray.png`) is our own.
