@@ -64,6 +64,7 @@ pub mod settings;
 mod pull;
 pub mod setup;
 pub mod side;
+pub mod stuck;
 pub mod text_input;
 mod text_lines;
 pub mod theme;
@@ -135,6 +136,7 @@ pub struct Model {
     pub fx_open: bool,
     pub pull: Option<pull::Pull>,
     deaf_since: Option<Instant>,
+    stuck: stuck::Stuck,
     pub made: Vec<crate::made::Made>,
     pub sets: dj_set::SetDesk,
     pub dj: Option<dj::Dj>,
@@ -215,6 +217,7 @@ impl Model {
             pull: None,
             go_back_to: None,
             deaf_since: None,
+            stuck: Default::default(),
             made: Vec::new(),
             sets: Default::default(),
             dj: None,
@@ -792,7 +795,9 @@ impl Model {
             Msg::Player(Update::Event(ev)) => {
                 let volume = self.playback.volume;
                 let tells_volume = matches!(ev, Event::PlaybackState(_) | Event::VolumeChanged { .. });
+                self.resume_after_restart(&ev);
                 let changed = self.playback.apply(ev);
+                self.seek_after_restart();
                 if tells_volume && self.dj.is_none() && self.volume_asked.is_some_and(|t| t.elapsed() < VOLUME_ECHOES) {
                     self.playback.volume = volume;
                 } else if tells_volume {

@@ -361,7 +361,7 @@ impl Model {
         });
     }
 
-    fn seek_raw(&mut self, ms: f64) {
+    pub(super) fn seek_raw(&mut self, ms: f64) {
         self.playback.position.position_ms = ms;
         self.send_raw([Command::Seek { position_ms: ms as u64 }]);
     }

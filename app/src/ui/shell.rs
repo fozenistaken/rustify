@@ -292,6 +292,7 @@ impl Shell {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let tick = |m: &mut Model, cx: &mut Context<Model>| {
                     m.feed_queue();
+                    m.watch_for_stuck_song(cx);
                     if (m.fx_open || m.dj.is_some() || m.pull.is_some()) && m.look_at_effects() {
                         cx.notify();
                     }
