@@ -1,19 +1,15 @@
-**New in 0.2.1**
+**New in 0.2.2**
 
-- **Whole songs on the decks:** a deck now holds a full song, up to 8 minutes, so you can set up the next one anywhere in
-  it. Spotify sends a song at normal speed, so give it a head start: load the first song while it is paused. Without one,
-  about 26 seconds of the next song load. Each deck shows how much is loaded.
-- **Decks, sets, equalizer and effects on Mac (experimental):** macOS 14.2 or newer. Nobody has tried them on a real Mac
-  yet, so expect rough edges and tell us what breaks. Your Mac asks for permission to record system audio, which Rustify
-  uses only to hear its own player.
-- The bar at the bottom shows the song you hear, also while the other deck loads.
-- Loading a song on one deck no longer changes the speed of the other.
-- The R in the logo has a longer leg.
+- **Songs that get stuck:** when a song hangs while loading, stops halfway or stays at its end for 12 seconds, Rustify
+  restarts its player and goes on with the same song, or with the next one if it had ended. It does this at most once every
+  10 minutes.
+- If that does not help, Rustify tells you that Spotify is not sending the song, instead of showing a player that stands
+  still. That happened to many people during the Spotify outage of 24 December.
+- During a Jam or on the decks it only tells you, so nothing you are mixing is interrupted.
 
-The decks are off until you turn them on in Settings: Spotify's
-[developer policy](https://developer.spotify.com/policy) does not allow apps to mix songs, so use them at your own risk.
+The restart is new and has had little use with real songs so far. If it does something odd, tell us.
 
-**Install or update.** It needs Spotify Premium. From 0.2.0 on Windows, press **Update** at the top of
+**Install or update.** It needs Spotify Premium. From 0.2.0 or 0.2.1 on Windows, press **Update** at the top of
 Rustify. Otherwise install over the old version; your settings and sign-in stay.
 
 - **Windows 10 or 11:** download `Rustify-Setup.exe` and open it.
