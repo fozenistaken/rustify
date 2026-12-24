@@ -257,8 +257,10 @@ impl Line {
     }
 
     fn fill(&mut self, out: &mut [Frame]) {
-        self.playing = self.ready.len() >= if self.playing { 1 } else { PRIME.max(out.len()) };
-        out.fill_with(|| if self.playing { self.ready.pop_front().unwrap_or_default() } else { [0.; 2] });
+        let ready = self.ready.len();
+        let playing = ready >= if self.playing { 1 } else { PRIME.max(out.len()) };
+        out.fill_with(|| if playing { self.ready.pop_front().unwrap_or_default() } else { [0.; 2] });
+        self.playing = playing && ready >= out.len();
     }
 }
 
