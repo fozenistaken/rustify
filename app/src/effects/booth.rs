@@ -1,14 +1,18 @@
-use super::dsp::{DEFAULT_BEAT, Filter, Frame, Glide, Pad, Params, RATE, Svf, Tempo, Tone, mix};
+use super::dsp::{DEFAULT_BEAT, Filter, Frame, Glide, HOP, Pad, Params, RATE, Svf, TEMPO_HOPS, Tempo, Tone, mix};
 use super::recorder::{Hands, Recorder};
 use super::script::{Knob, Script, Shape, Step, What, value_at};
 
 const SR: f64 = RATE as f64;
 const BLOCK: usize = 1024;
-const BLOCKS: usize = 2112;
-const TAPE: usize = BLOCK * BLOCKS;
+const CHUNK: usize = 47 * BLOCK;
+const CHUNKS: usize = 480;
+const TAPE: usize = CHUNK * CHUNKS;
+const BLOCKS: usize = TAPE / BLOCK;
 const LOUDEST: f32 = 26_000.;
 const FULL: f64 = 26. * SR;
 const LOW: f64 = 22. * SR;
+const PLENTY: f64 = 60. * SR;
+const MOST: f64 = TAPE as f64 - PLENTY;
 const SILENT: usize = RATE / 100;
 const FADE_IN: usize = RATE * 35 / 100;
 const FADE_OUT: usize = RATE * 3 / 10;
@@ -19,6 +23,7 @@ const PLAY_AGAIN: usize = RATE * 3 / 2;
 const AHEAD: usize = RATE * 9 / 100;
 const SPARE: f64 = 8. * SR;
 const SEAM: f64 = SR / 200.;
+const TEMPO_WINDOW: f64 = (TEMPO_HOPS * HOP) as f64;
 const EDGE: f64 = 3.;
 
 pub const REWIND_MS: f64 = 2000.;
@@ -46,7 +51,7 @@ pub fn loudness(volume: u8) -> f32 {
 }
 
 struct Tape {
-    data: Vec<[i16; 2]>,
+    data: Vec<Box<[[i16; 2]]>>,
     loud: Vec<[u8; 2]>,
     head: usize,
     peak: [f32; 2],
@@ -55,11 +60,15 @@ struct Tape {
 
 impl Tape {
     fn new() -> Self {
-        Self { data: vec![[0; 2]; TAPE], loud: vec![[0; 2]; BLOCKS], head: 0, peak: [0.; 2], bass: Svf::new(150., 0.7) }
+        Self { data: Vec::new(), loud: vec![[0; 2]; BLOCKS], head: 0, peak: [0.; 2], bass: Svf::new(150., 0.7) }
     }
 
     fn push(&mut self, x: Frame) {
-        self.data[self.head % TAPE] = x.map(|v| (v * LOUDEST) as i16);
+        let chunk = self.head / CHUNK % CHUNKS;
+        if chunk == self.data.len() {
+            self.data.push(vec![[0; 2]; CHUNK].into());
+        }
+        self.data[chunk][self.head % CHUNK] = x.map(|v| (v * LOUDEST) as i16);
         let mono = (x[0] + x[1]) / 2.;
         let bass = self.bass.run(mono, 0).0;
         self.peak = [self.peak[0].max(mono.abs()), self.peak[1].max(bass.abs())];
@@ -70,12 +79,21 @@ impl Tape {
         }
     }
 
+    fn clear(&mut self) {
+        self.data.clear();
+        self.head = 0;
+    }
+
     fn oldest(&self) -> usize {
         self.head.saturating_sub(TAPE - BLOCK)
     }
 
     fn at(&self, i: isize) -> Frame {
-        if i < self.oldest() as isize || i >= self.head as isize { [0.; 2] } else { self.data[i as usize % TAPE].map(|v| f32::from(v) / LOUDEST) }
+        if i < self.oldest() as isize || i >= self.head as isize {
+            return [0.; 2];
+        }
+        let i = i as usize;
+        self.data[i / CHUNK % CHUNKS][i % CHUNK].map(|v| f32::from(v) / LOUDEST)
     }
 
     fn read(&self, pos: f64) -> Frame {
@@ -142,9 +160,17 @@ struct Ring {
     held: bool,
 }
 
+struct Grid {
+    heard: usize,
+    beat: f64,
+    anchor: f64,
+}
+
 struct Deck {
     tape: Tape,
     tempo: Tempo,
+    grids: Vec<Grid>,
+    whole: bool,
     pos: f64,
     rate: f64,
     speed: f64,
@@ -187,6 +213,8 @@ impl Deck {
         Self {
             tape: Tape::new(),
             tempo: Tempo::new(),
+            grids: Vec::new(),
+            whole: false,
             pos: 0.,
             rate: 0.,
             speed: 1.,
@@ -226,8 +254,10 @@ impl Deck {
     }
 
     fn clear(&mut self, play: bool) {
-        self.tape.head = 0;
+        self.tape.clear();
         self.tempo = Tempo::new();
+        self.grids.clear();
+        self.whole = false;
         (self.pos, self.rate, self.speed, self.pull) = (0., 0., 1., 0.);
         (self.play, self.loading) = (play, true);
         (self.ring, self.grab, self.end) = (None, None, None);
@@ -284,6 +314,9 @@ impl Deck {
     fn push(&mut self, x: Frame) {
         self.tape.push(x);
         self.tempo.hear(x);
+        if self.tempo.found && self.tape.head.is_multiple_of(RATE) {
+            self.grids.push(Grid { heard: self.tape.head, beat: f64::from(self.tempo.beat) * SR, anchor: self.tempo.anchor });
+        }
         self.loudest = self.loudest.max(x[0].abs());
         if self.tape.head.is_multiple_of(HALF) {
             let at = (self.tape.head + self.tape_from as usize) / HALF - 1;
@@ -295,12 +328,24 @@ impl Deck {
         }
     }
 
+    fn grid(&self) -> (f64, f64) {
+        let next = self.grids.partition_point(|g| (g.heard as f64) < self.pos + TEMPO_WINDOW / 2.);
+        self.grids.get(next).map_or((f64::from(self.tempo.beat) * SR, self.tempo.anchor), |g| (g.beat, g.anchor))
+    }
+
     fn beat(&self) -> f64 {
-        f64::from(self.tempo.beat) * SR
+        self.grid().0
     }
 
     fn beats(&self) -> f64 {
-        (self.pos - self.tempo.anchor) / self.beat()
+        let (beat, anchor) = self.grid();
+        (self.pos - anchor) / beat
+    }
+
+    fn back_to(&mut self, head: usize) {
+        self.tape.head = head;
+        self.tempo.rewind(head);
+        self.grids.retain(|g| g.heard <= head);
     }
 
     fn limit(&self) -> f64 {
@@ -409,7 +454,7 @@ pub enum Want {
     Play,
     Load,
     Return,
-    Close { lead_ms: f64, play: bool },
+    Close { deck: usize, lead_ms: f64, play: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -436,6 +481,7 @@ enum Feed {
 pub struct DeckView {
     pub loading: bool,
     pub loaded: bool,
+    pub whole: bool,
     pub playing: bool,
     pub sync: bool,
     pub speed: f32,
@@ -489,6 +535,16 @@ struct Mix {
 }
 
 impl View {
+    pub fn front(&self) -> usize {
+        let side = usize::from(self.fade >= 0.5);
+        match self.decks.each_ref().map(|d| d.playing && d.loaded) {
+            [true, false] => 0,
+            [false, true] => 1,
+            _ if self.decks[side].loaded => side,
+            _ => self.live,
+        }
+    }
+
     pub fn free(&self) -> usize {
         usize::from(self.fade < 0.5)
     }
@@ -722,12 +778,39 @@ impl Booth {
     fn needs_the_player(&self) -> bool {
         let (live, other) = (&self.decks[self.live], &self.decks[1 - self.live]);
         let resting = matches!(self.feed, Feed::Stopped);
-        if other.end.is_none() || !other.play || other.lead() >= LOW || !(resting || matches!(self.feed, Feed::Run)) {
+        if other.end.is_none() || !(resting || matches!(self.feed, Feed::Run)) {
             return false;
         }
+        let done = live.whole && resting;
+        if !other.whole && (done && (other.unused || other.play) || other.unused && live.lead() > PLENTY) {
+            return true;
+        }
+        if !other.play || other.lead() >= LOW {
+            return false;
+        }
+        let enough = done || !other.whole && live.lead() > FULL;
         let side = if self.live == 0 { 1. - self.fade } else { self.fade };
         let idle = !live.play || side <= 0.;
-        idle && (resting || !live.unused) || self.asked && live.lead() >= SPARE
+        idle && (enough || !live.unused) || self.asked && live.lead() >= SPARE
+    }
+
+    pub fn song_ends(&mut self) {
+        let deck = &mut self.decks[self.live];
+        if matches!(self.feed, Feed::Run) && self.want.is_none() && (!deck.play || deck.lead() > LOW) {
+            deck.whole = true;
+            self.stop_for(Then::Rest);
+        }
+    }
+
+    pub fn move_by(&mut self, deck: usize, seconds: f64) -> bool {
+        let d = &mut self.decks[deck];
+        let to = d.pos + seconds * SR;
+        let there = d.tape.head > 0 && to >= d.tape.oldest() as f64 && to <= d.limit() - EDGE;
+        if there {
+            d.ring = None;
+            d.hop(to);
+        }
+        there
     }
 
     fn hand_over(&mut self) {
@@ -773,17 +856,17 @@ impl Booth {
                 let number = self.decks.iter().map(|d| d.number).max().unwrap_or(0) + 1;
                 self.decks[deck].clear(play);
                 self.decks[deck].number = number;
-                if self.match_new {
-                    (self.decks[deck].sync, self.decks[1 - deck].sync) = (true, false);
-                }
+                self.decks[deck].sync |= self.match_new;
+                (self.decks[1 - deck].sync, self.decks[1 - deck].pull) = (false, 0.);
                 self.live = deck;
                 self.feed = Feed::Waiting(0);
                 self.want = Some(Want::Load);
             }
             Then::Close => {
                 self.feed = Feed::Closed;
-                let lead = self.decks[self.live].lead();
-                self.want = Some(Want::Close { lead_ms: (lead - EDGE).max(0.) / SR * 1000., play: self.decks.iter().any(|d| d.play) });
+                let deck = self.main();
+                let lead = self.decks[deck].lead();
+                self.want = Some(Want::Close { deck, lead_ms: (lead - EDGE).max(0.) / SR * 1000., play: self.decks[deck].play });
             }
         }
     }
@@ -847,7 +930,7 @@ impl Booth {
 
     fn go_on(&mut self) {
         let deck = &mut self.decks[self.live];
-        (deck.end, deck.loading) = (None, false);
+        (deck.end, deck.loading, deck.whole) = (None, false, false);
         deck.ring = deck.ring.filter(|r| !r.held);
         self.feed = Feed::Run;
     }
@@ -864,8 +947,7 @@ impl Booth {
         let near = expected.saturating_sub(SEARCH)..(expected + SEARCH).min(cut.saturating_sub(MATCH));
         let best = near.map(|at| (at, miss(at, MATCH / 96))).min_by(|a, b| a.1.total_cmp(&b.1));
         let known = best.map(|(at, _)| at).filter(|at| miss(*at, 1) < 0.1);
-        deck.tape.head = cut;
-        deck.tempo.rewind(cut);
+        deck.back_to(cut);
         match known.map(|at| cut - at - MATCH).filter(|left| *left > 0) {
             Some(left) => self.feed = Feed::Repeating(left),
             None => {
@@ -1176,11 +1258,12 @@ impl Booth {
             self.recorder = Some(recorder);
         }
         self.decks.iter_mut().for_each(|d| d.jumped = None);
-        let lead = self.decks[self.live].lead();
+        let deck = &self.decks[self.live];
+        let (lead, over) = (deck.lead(), deck.whole && !deck.play);
         match self.feed {
             _ if self.want.is_none() && self.needs_the_player() => self.hand_over(),
-            Feed::Run if lead > FULL => self.stop_for(Then::Rest),
-            Feed::Stopped if lead < LOW && self.want.is_none() => self.listen(),
+            Feed::Run if lead > MOST => self.stop_for(Then::Rest),
+            Feed::Stopped if lead < LOW && !over && self.want.is_none() => self.listen(),
             _ => {}
         }
     }
@@ -1224,13 +1307,14 @@ impl Booth {
             DeckView {
                 loading: d.loading,
                 loaded: d.tape.head > 0,
+                whole: d.whole,
                 playing: d.play,
                 sync: d.sync,
                 speed: d.speed as f32,
                 rate: d.rate as f32,
-                bpm: d.tempo.found.then(|| (60. / f64::from(d.tempo.beat) * d.speed) as f32),
+                bpm: d.tempo.found.then(|| (60. * SR / d.beat() * d.speed) as f32),
                 beats: d.beats(),
-                beat_seconds: if d.tempo.found { f64::from(d.tempo.beat) } else { f64::from(DEFAULT_BEAT) },
+                beat_seconds: if d.tempo.found { d.beat() / SR } else { f64::from(DEFAULT_BEAT) },
                 seconds: d.pos / SR,
                 lead: (d.lead() / SR) as f32,
                 loop_beats: d.ring.map_or(0, |r| r.beats),
@@ -1431,10 +1515,14 @@ mod tests {
         room.play(5.);
         room.booth.set_play(0, false);
         room.play(40.);
+        assert_eq!((room.wants.len(), room.booth.decks[0].lead() > 39. * SR), (0, true), "it loads on while it waits");
+        room.booth.song_ends();
+        room.play(1.);
         assert_eq!(room.wants, [Want::Pause]);
         let from = room.booth.decks[0].pos.round() as usize;
         room.booth.set_play(0, true);
         room.play(1.);
+        assert_eq!(room.wants, [Want::Pause], "there is plenty left to play");
         room.play(30.);
         assert_eq!(room.wants, [Want::Pause, Want::Resume]);
         let song = kicks(97.);
@@ -1517,6 +1605,103 @@ mod tests {
         assert!(view.decks[0].seconds > 50. && view.decks[1].lead > 20.);
         room.same_song(0, 120.);
         room.same_song(1, 126.);
+    }
+
+    #[test]
+    fn the_next_song_loads_whole_while_a_loaded_one_plays_on() {
+        let mut room = Room::new(kicks(120.));
+        room.booth.set_play(0, false);
+        room.play(100.);
+        room.booth.song_ends();
+        room.play(1.);
+        assert!(room.booth.view().decks[0].whole);
+        room.booth.set_play(0, true);
+        room.load(1, 126.);
+        let out = room.play(70.);
+        steady(&out, 0.5);
+        let view = room.booth.view();
+        assert_eq!((view.live, view.decks[0].loop_beats, view.decks[1].loading), (1, 0, false));
+        assert!(view.decks[1].lead > 65., "{}", view.decks[1].lead);
+        room.booth.song_ends();
+        steady(&room.play(20.), 0.5);
+        assert!(room.booth.view().decks[1].whole);
+        room.booth.set_play(1, true);
+        room.booth.toggle_sync(1);
+        room.booth.slide(8);
+        room.play(6.);
+        room.booth.set_play(0, false);
+        room.load(0, 124.);
+        steady(&room.play(20.), 0.5);
+        let view = room.booth.view();
+        assert_eq!((view.live, view.decks[1].loop_beats), (0, 0));
+        assert!(view.decks[0].lead > 18.);
+        room.same_song(0, 124.);
+        room.same_song(1, 126.);
+    }
+
+    #[test]
+    fn a_song_with_a_head_start_gives_the_player_away_and_gets_it_back_in_time() {
+        let mut room = Room::new(kicks(120.));
+        room.booth.set_play(0, false);
+        room.play(70.);
+        room.booth.set_play(0, true);
+        room.load(1, 126.);
+        steady(&room.play(160.), 0.5);
+        let view = room.booth.view();
+        assert_eq!((view.live, view.decks[0].loop_beats), (0, 0), "it never had to repeat");
+        assert!(view.decks[1].lead > 40., "{}", view.decks[1].lead);
+        room.same_song(0, 120.);
+        room.same_song(1, 126.);
+    }
+
+    #[test]
+    fn songs_far_ahead_on_the_tape_still_beat_together() {
+        let mut room = Room::new(kicks(120.37));
+        room.booth.set_play(0, false);
+        room.play(120.);
+        room.booth.song_ends();
+        room.play(1.);
+        room.load(1, 126.61);
+        room.play(120.);
+        room.booth.set_play(0, true);
+        room.play(5.);
+        room.booth.toggle_sync(1);
+        room.booth.set_play(1, true);
+        room.play(20.);
+        let [a, b] = [0, 1].map(|deck| {
+            let bpm = [120.37, 126.61][deck];
+            room.booth.decks[deck].pos / (60. / bpm * SR)
+        });
+        assert!(wrap(a - b).abs() < 0.04, "{} of a beat apart", wrap(a - b));
+    }
+
+    #[test]
+    fn closing_goes_back_to_the_song_that_is_heard() {
+        let mut room = Room::new(kicks(120.));
+        room.booth.set_play(0, false);
+        room.play(80.);
+        room.booth.set_play(0, true);
+        room.load(1, 126.);
+        room.play(5.);
+        assert!(room.booth.move_by(0, 20.) && !room.booth.move_by(0, 200.));
+        assert!((room.booth.view().decks[0].seconds - 25.).abs() < 1.5);
+        room.booth.close();
+        room.play(1.);
+        let Some(Want::Close { deck: 0, lead_ms, play: true }) = room.wants.last().copied() else { panic!("{:?}", room.wants) };
+        assert!((lead_ms - 54_000.).abs() < 1500., "{lead_ms}");
+    }
+
+    #[test]
+    fn a_deck_only_takes_the_memory_its_song_needs() {
+        let mut tape = Tape::new();
+        assert!(tape.data.is_empty());
+        (0..TAPE + 3 * CHUNK).for_each(|i| tape.push([(i % 100) as f32 / 200.; 2]));
+        assert_eq!(tape.data.len(), CHUNKS);
+        let i = tape.oldest() + 5;
+        assert!((tape.at(i as isize)[0] - (i % 100) as f32 / 200.).abs() < 1e-3);
+        assert_eq!(tape.at(tape.oldest() as isize - 1), [0.; 2]);
+        tape.clear();
+        assert!(tape.data.is_empty());
     }
 
     #[test]
@@ -1652,7 +1837,7 @@ mod tests {
         assert_eq!(room.booth.view().decks[0].cues, [None; CUES]);
         room.booth.press_cue(0, 2);
         room.play(90.);
-        assert_eq!(room.booth.view().decks[0].cues[2], None, "it goes when the recording no longer holds it");
+        assert!(room.booth.view().decks[0].cues[2].is_some_and(|c| c < -85.), "the whole song stays on the deck");
     }
 
     #[test]
@@ -1885,7 +2070,7 @@ mod tests {
         room.play(1.);
         room.booth.close();
         room.play(1.);
-        let Some(Want::Close { lead_ms, play }) = room.wants.last().copied() else { panic!("{:?}", room.wants) };
+        let Some(Want::Close { deck: 0, lead_ms, play }) = room.wants.last().copied() else { panic!("{:?}", room.wants) };
         assert!(play && (lead_ms - 3000.).abs() < 350., "{lead_ms}");
     }
 

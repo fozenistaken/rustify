@@ -33,7 +33,24 @@ pub fn take() -> Vec<Turn> {
     std::mem::take(&mut *HEARD.lock().unwrap_or_else(|e| e.into_inner())).into_iter().filter_map(read).collect()
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(test, target_os = "macos"))]
+fn split(mut bytes: &[u8]) -> Vec<[u8; 3]> {
+    let mut found = Vec::new();
+    while let [status, rest @ ..] = bytes {
+        let (more, whole) = match status {
+            0xf0 => (rest.iter().position(|b| *b == 0xf7).map_or(rest.len(), |end| end + 1), false),
+            0x80..0xc0 | 0xe0..0xf0 | 0xf2 => (2, true),
+            0xc0..0xe0 | 0xf1 | 0xf3 => (1, false),
+            _ => (0, false),
+        };
+        if whole && let [a, b, ..] = rest {
+            found.push([*status, *a, *b]);
+        }
+        bytes = &rest[more.min(rest.len())..];
+    }
+    found
+}
+
 pub use os::Controllers;
 
 #[cfg(target_os = "windows")]
@@ -92,16 +109,42 @@ mod os {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-#[derive(Default)]
-pub struct Controllers;
+#[cfg(target_os = "macos")]
+mod os {
+    use coremidi::{Client, InputPort, PacketList, Sources};
 
-#[cfg(not(target_os = "windows"))]
-impl Controllers {
-    pub fn look(&mut self) {}
+    #[derive(Default)]
+    pub struct Controllers {
+        client: Option<Client>,
+        port: Option<InputPort>,
+        count: usize,
+    }
 
-    pub fn any(&self) -> bool {
-        false
+    fn heard(packets: &PacketList) {
+        packets.iter().flat_map(|p| super::split(p.data())).for_each(super::hear);
+    }
+
+    impl Controllers {
+        pub fn look(&mut self) {
+            if self.client.is_none() {
+                self.client = Client::new("Rustify").ok();
+            }
+            let count = Sources::count();
+            if count == self.count {
+                return;
+            }
+            self.count = count;
+            self.port = self.client.as_ref().and_then(|c| c.input_port("Controllers", heard).ok());
+            if let Some(port) = &self.port
+                && Sources.into_iter().filter(|source| port.connect_source(source).is_ok()).count() == 0
+            {
+                self.port = None;
+            }
+        }
+
+        pub fn any(&self) -> bool {
+            self.port.is_some()
+        }
     }
 }
 
@@ -117,6 +160,7 @@ mod tests {
         assert_eq!(read([0xb2, 7, 0]), turn("CC 7 ch 3", 0.));
         assert_eq!(read([0xe0, 127, 127]), turn("Bend", 1.));
         assert_eq!([read([0xf8, 0, 0]), read([0xc0, 1, 0])], [None, None]);
+        assert_eq!(split(&[0x90, 36, 127, 0xf8, 0xc0, 5, 0xf0, 1, 2, 3, 0xf7, 0xb0, 7, 64, 0x90, 1]), [[0x90, 36, 127], [0xb0, 7, 64]]);
         hear([0x90, 1, 127]);
         assert!(take().contains(&turn("Note 1", 1.).unwrap()));
         let mut c = Controllers::default();

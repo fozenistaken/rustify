@@ -38,6 +38,7 @@ const KNOB_TRAVEL: f32 = 160.;
 const GAP: f32 = 6.;
 const NOTCH: f64 = 0.005;
 const NUDGE: f32 = 0.1;
+const AHEAD: f32 = 5.;
 const TONES: [(Knob, &str); 3] = [(Knob::High, "High"), (Knob::Mid, "Mid"), (Knob::Bass, "Low")];
 const CUES_SHOWN: usize = 3;
 const FRAME: Duration = Duration::from_millis(13);
@@ -529,6 +530,15 @@ impl Shell {
             .into_any_element()
     }
 
+    fn how_much_is_loaded(&self, deck: usize, view: &DeckView, cx: &mut Context<Self>) -> Option<String> {
+        let part = self.model.read(cx).dj.as_ref().map_or(0., |d| d.loaded[deck]);
+        match (view.playing, view.whole) {
+            (false, true) => Some("Loaded".into()),
+            (playing, false) if part > 0. && (!playing || view.lead > AHEAD) => Some(format!("{:.0}% loaded", part * 100.)),
+            _ => None,
+        }
+    }
+
     fn song_info(&self, deck: usize, view: &DeckView, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let song = self.model.read(cx).dj.as_ref().and_then(|d| d.songs[deck].clone());
         let right = deck == 1;
@@ -537,6 +547,7 @@ impl Shell {
             None if view.loading => ("Loading".into(), String::new()),
             None => ("Drop a song here".into(), String::new()),
         };
+        let loaded = self.how_much_is_loaded(deck, view, cx).map(|t| label(t, 11., FontWeight::SEMIBOLD, theme::text_3()));
         let name_size = if name.chars().count() > 26 { 13. } else { 16. };
         self.takes_songs(div().id(("dj-info", deck)), deck, cx)
             .w(px(if self.desk.tight { INFO_W.0 } else { INFO_W.1 }))
@@ -561,7 +572,8 @@ impl Shell {
                         .items_baseline()
                         .gap(px(5.))
                         .child(label(format!("{bpm:.1}"), 24., FontWeight::BOLD, theme::text()))
-                        .child(label("BPM", 11., FontWeight::SEMIBOLD, theme::text_3())),
+                        .child(label("BPM", 11., FontWeight::SEMIBOLD, theme::text_3()))
+                        .children(loaded.map(|l| l.ml(px(8.)))),
                 ),
                 None => view.loaded.then(|| label("Finding the beat", 12., FontWeight::SEMIBOLD, theme::text_3())),
             })

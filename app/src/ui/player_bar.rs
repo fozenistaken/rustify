@@ -8,7 +8,7 @@ use gpui::{
     prelude::*, relative,
 };
 
-use super::{Model, art, icon, label, now_ms, theme};
+use super::{Model, art, icon, label, theme};
 use super::pull::Pull;
 use super::zoom::px;
 use crate::backend::Request;
@@ -168,15 +168,14 @@ impl PlayerBar {
         self.seeking = (!settled).then_some(to);
         self.act(cx, |m| {
             if settled {
-                let c = m.playback.seek(to, now_ms());
-                m.send([c]);
+                m.seek_to(to);
             }
         });
     }
 
     pub(super) fn position(&self, cx: &Context<Self>) -> f64 {
         let m = self.model.read(cx);
-        self.seeking.map_or_else(|| m.heard().1, |f| f64::from(f) * m.playback.duration_ms())
+        self.seeking.map_or_else(|| m.heard().1, |f| f64::from(f) * m.front_long())
     }
 }
 
@@ -205,7 +204,7 @@ impl PlayerBar {
     }
 
     pub(super) fn seek(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let (pos, dur) = (self.position(cx), self.model.read(cx).playback.duration_ms());
+        let (pos, dur) = (self.position(cx), self.model.read(cx).front_long());
         self.slider("seek", &self.seek_bounds, if dur > 0.0 { (pos / dur) as f32 } else { 0.0 }, Self::slide_seek, cx)
     }
 
@@ -229,7 +228,7 @@ impl Render for PlayerBar {
         if self.overlay {
             return self.overlay(window, cx);
         }
-        let p = self.model.read(cx).playback.clone();
+        let p = self.model.read(cx).front_playback();
         let pos = self.position(cx);
         let dur = p.duration_ms();
         let has_item = p.item.is_some();
@@ -373,7 +372,7 @@ impl Render for PlayerBar {
             .items_center()
             .gap(px(4.))
             .children(jam)
-            .when(crate::effects::AVAILABLE && !remote, |d| {
+            .when(crate::effects::available() && !remote, |d| {
                 let m = self.model.read(cx);
                 let lit = accent_if(m.fx_open || m.fx.pads.contains(&true) || m.fx.filter != 0. || m.made.iter().any(|e| e.on));
                 let shaped = m.pull == Some(Pull::Equalizer) || !m.prefs.eq_off && m.prefs.eq.iter().any(|g| *g != 0.);

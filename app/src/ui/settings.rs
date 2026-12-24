@@ -136,11 +136,11 @@ impl Shell {
                 p.autoplay_off = !p.autoplay_off;
                 p.radio_asked = false;
             }, cx))
-            .when(crate::effects::AVAILABLE, |d| d.child(self.switch_row("set-dj", "DJ decks", p.dj, |p| p.dj = !p.dj, cx)))
-            .when(crate::effects::AVAILABLE && !p.dj, |d| {
+            .when(crate::effects::available(), |d| d.child(self.switch_row("set-dj", "DJ decks", p.dj, |p| p.dj = !p.dj, cx)))
+            .when(crate::effects::available() && !p.dj, |d| {
                 d.child(label("Spotify's rules don't let apps mix songs, and it may block your Spotify app. Turn this on at your own risk.", 12., FontWeight::NORMAL, theme::text_2()))
             })
-            .when(crate::effects::AVAILABLE && p.dj, |d| {
+            .when(crate::effects::available() && p.dj, |d| {
                 d.child(
                     div().flex().items_center().justify_between().gap(px(16.)).py(px(6.)).child(label("Deck buttons, keys and mixing", 14., FontWeight::NORMAL, theme::text())).child(
                         super::setup::button("set-dj-more", "Open", false).self_center().on_click(cx.listener(|this, _, _, cx| {

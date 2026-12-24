@@ -31,6 +31,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSAudioCaptureUsageDescription</key><string>Rustify listens to its own player so the DJ decks, effects and equalizer can change the sound.</string>
 </dict>
 </plist>
 PLIST

@@ -56,7 +56,7 @@ pub(super) fn list() -> gpui::Div {
         .flex()
         .flex_col()
         .gap(px(18.))
-        .child(div().flex().gap(px(40.)).child(column(&if crate::effects::AVAILABLE { [&LEFT[..], &EFFECTS].concat() } else { LEFT.to_vec() })).child(column(&RIGHT)))
+        .child(div().flex().gap(px(40.)).child(column(&if crate::effects::available() { [&LEFT[..], &EFFECTS].concat() } else { LEFT.to_vec() })).child(column(&RIGHT)))
         .child(label("A right-click menu shows its own keys; they work while it is open.", 13., FontWeight::NORMAL, theme::text_2()))
 }
 
@@ -105,7 +105,7 @@ impl Shell {
     }
 
     fn seek_by(&mut self, ms: f64, cx: &mut Context<Self>) {
-        self.player(cx, |m| m.playback.seek_by(ms, super::now_ms()).into_iter().collect());
+        self.player(cx, |m| m.seek_by(ms));
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {

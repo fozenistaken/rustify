@@ -11,6 +11,7 @@ use crate::web_api::library::Track;
 
 const LEAST_VOLUME: u8 = 10;
 const GIVE_UP: Duration = Duration::from_secs(3);
+const ENDING_MS: f64 = 900.;
 
 type Load = Box<dyn FnOnce(&mut Model)>;
 
@@ -25,6 +26,8 @@ pub struct Dj {
     stale: Option<String>,
     later: Option<(Instant, Held)>,
     fed: usize,
+    items: [Option<Entity>; 2],
+    pub(super) loaded: [f32; 2],
     places: [Option<Place>; 2],
     coming_back: Option<Place>,
     left_the_playlist: bool,
@@ -33,7 +36,7 @@ pub struct Dj {
 }
 
 #[derive(Clone)]
-struct Place {
+pub(super) struct Place {
     uri: String,
     ms: f64,
     first: bool,
@@ -72,7 +75,7 @@ pub(super) fn view() -> Option<View> {
 
 impl Model {
     pub fn dj_ready(&self) -> bool {
-        effects::AVAILABLE && self.prefs.dj && self.remote.is_none() && !self.jam_live()
+        effects::available() && self.prefs.dj && self.remote.is_none() && !self.jam_live()
     }
 
     pub fn open_dj(&mut self) {
@@ -106,6 +109,8 @@ impl Model {
                 stale: None,
                 later: None,
                 fed: 0,
+                items: [None, None],
+                loaded: [0.; 2],
                 places: [None, None],
                 coming_back: None,
                 left_the_playlist: false,
@@ -185,6 +190,7 @@ impl Model {
     pub(super) fn put_on(&mut self, deck: usize, song: Option<Held>, load: Load) {
         let Some(dj) = &mut self.dj else { return };
         dj.songs[deck] = song;
+        (dj.items[deck], dj.loaded[deck]) = (None, 0.);
         dj.stale = self.playback.item.as_ref().map(|i| i.uri.clone());
         (dj.load, dj.later, dj.start, dj.failed) = (Some(load), None, None, false);
         effects::booth(|b| b.cue(deck, false));
@@ -248,6 +254,20 @@ impl Model {
             }
             Command::Seek { position_ms } => {
                 self.touch_decks();
+                let Some(v) = view() else { return };
+                let (deck, by) = (v.front(), position_ms as f64 - self.heard().1);
+                if effects::booth(|b| b.move_by(deck, by / 1000.)) == Some(true) {
+                    return;
+                }
+                if deck != v.live {
+                    if let Some(song) = self.dj.as_ref().and_then(|d| d.songs[deck].clone()) {
+                        let load = self.how_to_load(&song);
+                        self.put_on(deck, Some(song), load);
+                        self.dj.iter_mut().for_each(|d| d.start = Some(position_ms as f32 / 1000.));
+                        effects::booth(|b| b.cue(deck, v.decks[deck].playing));
+                    }
+                    return;
+                }
                 let Some(dj) = &mut self.dj else { return };
                 dj.stale = None;
                 dj.load = Some(Box::new(move |m| {
@@ -269,10 +289,9 @@ impl Model {
 
     pub fn toggle_play(&mut self) {
         if self.dj.is_some() {
-            let in_set = self.sets.play.is_some();
             effects::booth(|b| {
                 let v = b.view();
-                let deck = if in_set { usize::from(v.fade >= 0.5) } else { v.live };
+                let deck = v.front();
                 b.set_play(deck, !v.decks[deck].playing);
             });
             return;
@@ -284,10 +303,43 @@ impl Model {
 
     pub fn heard(&self) -> (bool, f64) {
         let position = self.playback.position_at(now_ms());
-        match view().filter(|_| self.dj.is_some()) {
-            Some(v) => (v.decks[v.live].playing, (position - f64::from(v.decks[v.live].lead) * 1000.).max(0.)),
-            None => (self.playback.playing(), position),
+        match (view(), &self.dj) {
+            (Some(v), Some(dj)) => {
+                let (deck, at) = (v.front(), &v.decks[v.front()]);
+                let taped = dj.places[deck].as_ref().filter(|_| deck != v.live).map_or(position, |p| p.ms);
+                (at.playing, (taped - f64::from(at.lead) * 1000.).max(0.))
+            }
+            _ => (self.playback.playing(), position),
         }
+    }
+
+    pub(super) fn front(&self) -> Option<&Entity> {
+        let behind = view().filter(|v| v.front() != v.live).and_then(|v| self.dj.as_ref()?.items[v.front()].as_ref());
+        behind.or(self.playback.item.as_ref())
+    }
+
+    pub(super) fn front_long(&self) -> f64 {
+        self.front().map_or(0., Entity::duration_ms)
+    }
+
+    pub(super) fn front_playback(&self) -> crate::state::Playback {
+        let mut p = self.playback.clone();
+        if let Some(item) = self.front().filter(|i| Some(i.uri.as_str()) != p.uri()) {
+            (p.saved, p.item) = (self.saved.get(&item.uri).copied(), Some(item.clone()));
+        }
+        p
+    }
+
+    pub(super) fn seek_to(&mut self, part: f32) {
+        let c = if self.dj_waits() { Command::Seek { position_ms: (self.front_long() * f64::from(part)) as u64 } } else { self.playback.seek(part, now_ms()) };
+        self.send([c]);
+    }
+
+    pub(super) fn seek_by(&mut self, ms: f64) -> Vec<Command> {
+        if self.dj_waits() {
+            return vec![Command::Seek { position_ms: (self.heard().1 + ms).clamp(0., self.front_long()) as u64 }];
+        }
+        self.playback.seek_by(ms, now_ms()).into_iter().collect()
     }
 
     pub(super) fn start_player(&mut self) {
@@ -315,6 +367,13 @@ impl Model {
     }
 
     pub(super) fn dj_tick(&mut self, cx: &mut Context<Self>) {
+        if let Some((place, since)) = self.go_back_to.take() {
+            if self.playback.uri() == Some(place.uri.as_str()) || since.elapsed() > GIVE_UP {
+                self.seek_raw(place.ms);
+            } else {
+                self.go_back_to = Some((place, since));
+            }
+        }
         let Some(dj) = &self.dj else { return };
         let lost = dj.closing.is_some_and(|t| t.elapsed() > GIVE_UP);
         if lost || !self.dj_ready() || self.playback.health != Health::Running {
@@ -362,7 +421,17 @@ impl Model {
                     }
                 }
             }
-            Some(Want::Close { lead_ms, play }) => {
+            Some(Want::Close { deck, lead_ms, play }) => {
+                let behind = view().filter(|v| v.live != deck).and_then(|_| self.dj.as_ref()?.places[deck].clone());
+                if let Some(place) = behind {
+                    self.end_dj();
+                    if play {
+                        self.send_raw([Command::Play { uri: Some(place.uri.clone()) }]);
+                        self.go_back_to = Some((Place { ms: (place.ms - lead_ms).max(0.), ..place }, Instant::now()));
+                    }
+                    cx.notify();
+                    return;
+                }
                 if self.playback.item.is_some() {
                     let at = self.dj.as_ref().and_then(|d| d.coming_back.as_ref()).map_or_else(|| self.playback.position_at(now_ms()), |p| p.ms);
                     self.seek_raw((at - lead_ms).max(0.));
@@ -396,9 +465,26 @@ impl Model {
                 }
             }
         }
+        self.watch_the_end();
         self.fill_crate();
         if want.is_some() | self.name_songs() {
             cx.notify();
+        }
+    }
+
+    fn watch_the_end(&mut self) {
+        let (Some(v), Some(dj), Some(item)) = (view(), &mut self.dj, &self.playback.item) else { return };
+        let (long, at) = (item.duration_ms(), self.playback.position_at(now_ms()));
+        let here = dj.sent.is_none() && dj.coming_back.is_none() && dj.load.is_none() && !v.decks[v.live].loading;
+        if !here || long <= 0. || dj.songs[v.live].as_ref().is_none_or(|s| s.uri != item.uri) {
+            return;
+        }
+        if dj.items[v.live].as_ref().is_none_or(|i| i.uri != item.uri) {
+            dj.items[v.live] = Some(item.clone());
+        }
+        dj.loaded[v.live] = (at / long).min(1.) as f32;
+        if self.playback.playing() && long - at < ENDING_MS {
+            effects::booth(Booth::song_ends);
         }
     }
 
@@ -462,7 +548,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn commands_wait_for_the_free_deck_and_the_volume_stays_ours(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
-        if !effects::AVAILABLE {
+        if !effects::available() {
             return;
         }
         let _one = BOOTH.lock().unwrap_or_else(|e| e.into_inner());

@@ -41,7 +41,7 @@ pub(super) struct Pulled {
 
 impl Model {
     pub fn toggle_pull(&mut self, pull: Pull) {
-        self.pull = (self.pull != Some(pull)).then_some(pull).filter(|_| effects::AVAILABLE);
+        self.pull = (self.pull != Some(pull)).then_some(pull).filter(|_| effects::available());
         self.fx_changed();
     }
 

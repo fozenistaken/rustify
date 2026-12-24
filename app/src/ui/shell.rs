@@ -313,6 +313,7 @@ impl Shell {
                     this.hear_controllers(cx);
                     this.model.update(cx, |m, cx| {
                         m.dj_tick(cx);
+                        m.watch_for_silence(cx);
                         m.set_tick(cx);
                     });
                     if this.spectrum_moves(cx) {
@@ -495,7 +496,7 @@ impl Shell {
             .on_action(cx.listener(|this, _: &LikeSong, _, cx| {
                 this.model.update(cx, |m, cx| {
                     if m.signed_in()
-                        && let Some(uri) = m.playback.uri().map(str::to_owned)
+                        && let Some(uri) = m.front().map(|i| i.uri.clone())
                     {
                         m.toggle_saved(uri);
                         cx.notify();
@@ -907,7 +908,7 @@ impl Render for Shell {
             Some(step) => (self.setup_page(step, cx), true),
             None => self.main_content(window, cx),
         };
-        let pull = crate::effects::AVAILABLE.then(|| self.pull_sheet(window, cx));
+        let pull = crate::effects::available().then(|| self.pull_sheet(window, cx));
         let mut main = div()
             .id("main")
             .relative()

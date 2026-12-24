@@ -569,7 +569,7 @@ mod tests {
     #[gpui::test]
     fn a_set_plays_through_skips_a_missing_song_and_gives_the_decks_back(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
-        if !effects::AVAILABLE {
+        if !effects::available() {
             return;
         }
         let _one = super::super::dj::tests::BOOTH.lock().unwrap_or_else(|e| e.into_inner());

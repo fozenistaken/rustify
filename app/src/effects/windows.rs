@@ -18,7 +18,7 @@ use windows::Win32::System::Threading::{AvRevertMmThreadCharacteristics, AvSetMm
 use windows::core::{Interface, w};
 
 use super::dsp::{RATE, Rack};
-use super::{SHARED, lock};
+use super::{SHARED, lock, mixed};
 
 const QUIET: f32 = 1e-5;
 const LOUD_PEAK: f32 = 4. * QUIET;
@@ -49,6 +49,10 @@ fn write_note(level: Option<f32>) {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+
+pub const fn available() -> bool {
+    true
 }
 
 pub fn left_quiet() -> bool {
@@ -226,30 +230,13 @@ fn stream(pid: u32, hold: &Hold) -> Result<()> {
             let peak = samples().map(f32::abs).fold(0., f32::max);
             let heard = peak < LOUD_PEAK && hold.ready.load(Ordering::Relaxed);
             let gain = if heard { 1. / QUIET } else { 0. };
-            let level = hold.level();
-            let mut params = *lock(&SHARED.params);
-            let mut booth = lock(&SHARED.booth);
-            if let Some(b) = booth.as_deref_mut() {
-                b.block();
-                params = b.effects(&params);
-            }
-            let mut sound = samples();
-            while let (Some(l), Some(r)) = (sound.next(), sound.next()) {
-                let x = [l * gain, r * gain];
-                let [l, r] = match booth.as_deref_mut() {
-                    Some(b) => {
-                        let y = rack.run(b.run(x), &params);
-                        if let Some(p) = &mut phones {
-                            p.ready.extend(b.phones_loud().map(|v| v * level).iter().flat_map(|v| v.to_le_bytes()));
-                        }
-                        b.loud(y)
-                    }
-                    None => rack.run(x, &params),
+            let frames = samples().zip(samples().skip(1)).step_by(2).map(|(l, r)| [l * gain, r * gain]);
+            mixed(&mut rack, frames, hold.level(), |y, quiet| {
+                ready.extend(y.iter().flat_map(|v| v.to_le_bytes()));
+                if let (Some(p), Some(x)) = (&mut phones, quiet) {
+                    p.ready.extend(x.iter().flat_map(|v| v.to_le_bytes()));
                 }
-                .map(|v| v * level);
-                ready.extend(l.to_le_bytes());
-                ready.extend(r.to_le_bytes());
-            }
+            });
         }
         *lock(&SHARED.bars) = rack.bars();
         if phones.as_mut().is_some_and(|p| p.write().is_err()) {

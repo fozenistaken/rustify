@@ -65,7 +65,7 @@ fn turned(knob: Knob, value: f32, span: f32) -> f32 {
 
 impl Shell {
     pub(super) fn hear_controllers(&mut self, cx: &mut Context<Self>) {
-        let wanted = effects::AVAILABLE && (self.model.read(cx).dj.is_some() || self.desk.settings);
+        let wanted = effects::available() && (self.model.read(cx).dj.is_some() || self.desk.settings);
         if !wanted {
             (self.desk.midi.ports, self.desk.midi.asking) = (None, None);
             return;

@@ -173,7 +173,7 @@ impl Side {
 
     fn art_morph(&self, open: bool, morphing: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cover = self.model.update(cx, |m, _| {
-            let url = m.playback.item.as_ref().and_then(|i| i.cover("large")).map(str::to_owned);
+            let url = m.front().and_then(|i| i.cover("large")).map(str::to_owned);
             url.and_then(|u| m.cover(Some(&u)))
         })?;
         let from_right = super::shell::SIDE_W - 16. - ART;
@@ -203,7 +203,7 @@ impl Side {
     fn rail(&self, morphing: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.model.read(cx).side_tab;
         let cover = self.model.update(cx, |m, _| {
-            let url = m.playback.item.as_ref().and_then(|i| i.cover("small")).map(str::to_owned);
+            let url = m.front().and_then(|i| i.cover("small")).map(str::to_owned);
             url.and_then(|u| m.cover(Some(&u)))
         });
         let body = div()
@@ -550,18 +550,18 @@ impl Render for Side {
             let panel = self.crate_panel(window, cx);
             return self.open_frame(panel, false, cx);
         }
-        let has_item = self.model.read(cx).playback.item.is_some();
+        let has_item = self.model.read(cx).front().is_some();
         let tab = self.model.read(cx).side_tab;
         let body: Vec<AnyElement> = match tab {
             SideTab::Playing => {
                 let mut out = Vec::new();
                 if has_item {
                     let cover = self.model.update(cx, |m, _| {
-                        let url = m.playback.item.as_ref().and_then(|i| i.cover("large")).map(str::to_owned);
+                        let url = m.front().and_then(|i| i.cover("large")).map(str::to_owned);
                         m.cover(url.as_deref())
                     });
                     let (title, artists) = {
-                        let item = self.model.read(cx).playback.item.clone().unwrap_or_default();
+                        let item = self.model.read(cx).front().cloned().unwrap_or_default();
                         (item.name().to_owned(), item.artists())
                     };
                     out.push(

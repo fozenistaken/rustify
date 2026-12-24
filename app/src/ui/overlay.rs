@@ -230,7 +230,7 @@ impl PlayerBar {
         let middle = window.bounds().center();
         let (right, low) = (middle.x > screen.center().x, middle.y > screen.center().y);
 
-        let (item, position) = (self.model.read(cx).playback.item.clone(), self.position(cx));
+        let (item, position) = (self.model.read(cx).front().cloned(), self.position(cx));
         let cover = self.model.update(cx, |m, _| m.cover(item.as_ref().and_then(|i| i.cover("default"))));
         let names = div().w(px(SMALL_W - 2. * PAD - COVER - GAP - 4.)).flex_none().flex().flex_col().line_height(relative(1.2));
         let names = match &item {

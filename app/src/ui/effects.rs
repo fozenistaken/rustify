@@ -21,6 +21,8 @@ const KNOB: f32 = 12.;
 const TAP: Duration = Duration::from_millis(250);
 const VISIBLE: f32 = 2. * DEV_PAD + DEV_HEAD + 2. * PAD_H + PAD_GAP + PART_GAP + FILTER_H;
 const ROWS_MOST: usize = 3;
+const SILENCE_NOTICE: Duration = Duration::from_secs(8);
+const SILENCE_AGAIN: Duration = Duration::from_secs(60);
 
 fn made_h(m: &Model) -> f32 {
     (m.made.len() / 3 + 1).min(ROWS_MOST) as f32 * (PAD_H + PAD_GAP)
@@ -81,10 +83,19 @@ impl Model {
         effects::arm(self.fx_open || params.active() || self.dj.is_some() || self.pull.is_some());
     }
 
+    pub fn watch_for_silence(&mut self, cx: &mut Context<Self>) {
+        if !(effects::deaf() && self.playback.playing()) {
+            self.deaf_since = None;
+        } else if self.deaf_since.get_or_insert_with(Instant::now).elapsed() > SILENCE_NOTICE {
+            self.deaf_since = Some(Instant::now() + SILENCE_AGAIN);
+            self.show_notice("Rustify can't hear its player. Allow it under System Audio Recording in your Mac's Privacy settings".into(), cx);
+        }
+    }
+
     pub fn toggle_fx(&mut self) {
         if self.fx_open {
             self.close_fx();
-        } else if effects::AVAILABLE {
+        } else if effects::available() {
             self.devices_open = false;
             self.fx_open = true;
             self.open_side_for_sheet();
@@ -334,7 +345,7 @@ mod tests {
 
     #[test]
     fn only_one_sheet_is_open() {
-        if !effects::AVAILABLE {
+        if !effects::available() {
             return;
         }
         let (tx, _rx) = async_channel::unbounded();

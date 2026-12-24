@@ -3,20 +3,16 @@
 mod assets;
 mod backend;
 mod cache;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod effects;
 #[expect(dead_code)]
 mod jam;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod made;
 mod nav;
 mod player;
 mod queue;
 mod secrets;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod sets;
 mod setup;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod share;
 mod state;
 mod store;

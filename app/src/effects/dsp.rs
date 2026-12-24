@@ -9,8 +9,8 @@ const SR: f32 = RATE as f32;
 const OPEN: f32 = 19_000.;
 const CLOSED: f32 = 20.;
 const STEP: usize = 16;
-const HOP: usize = 256;
-const TEMPO_HOPS: usize = 8 * RATE / HOP;
+pub(super) const HOP: usize = 256;
+pub(super) const TEMPO_HOPS: usize = 8 * RATE / HOP;
 const TEMPO_LEAST: usize = 4 * RATE / HOP;
 pub(super) const DEFAULT_BEAT: f32 = 0.5;
 
