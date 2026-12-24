@@ -1,9 +1,54 @@
+<div align="center">
+
+<img src="app/assets/app-1024.png" width="112" alt="">
+
 # Rustify
 
-A small, fast desktop client for Spotify on Windows and macOS. It is one native program written in Rust, with no
-browser inside. You need Spotify Premium.
+**A small, fast Spotify app for Windows and Mac. On Windows it has DJ decks.**
+
+[**Download for Windows**](https://github.com/fozenistaken/rustify/releases/latest/download/Rustify-Setup.exe) ·
+[**Download for Mac**](https://github.com/fozenistaken/rustify/releases/latest/download/Rustify.dmg) ·
+[Set up](#set-up) ·
+[Discord](https://discord.purefx.dev)
+
+![Two decks mix from one song into the next](docs/media/decks.gif)
+
+</div>
+
+One native program written in Rust, with no browser inside. It is free and open source. You need Spotify Premium.
+
+## Mix your music
+
+*Windows only for now.*
+
+**Decks.** Two turntables that match the beat for you. Loop, scratch, set cue points, jump by beats, cut the bass and slide
+from one song to the next, with the mouse, the keyboard or a MIDI controller. Listen ahead on headphones.
+
+**Sets.** Put songs in a list and Rustify mixes them. Leave it on Auto, pick each transition, draw it, or write it. Record
+a mix and play it again. Send a set to a friend as a code.
+
+**Effects and equalizer.** Underwater, echo, reverb and more on one key each, and 10 bands over any page. Save your own
+effects and share them with a code.
+
+| Sets | Equalizer |
+|---|---|
+| ![Songs go into a set with a transition between each](docs/media/sets.gif) | ![The equalizer opens and its curve moves](docs/media/equalizer.gif) |
+
+> The decks are off until you turn them on in Settings, because Spotify's
+> [developer policy](https://developer.spotify.com/policy) does not allow apps to mix songs. Use them at your own risk.
+
+## Everything else you play
 
 ![A cover flies into the page header](docs/media/hero.gif)
+
+- Songs, albums, playlists, Liked Songs and podcasts. When a list ends, similar songs follow.
+- Search, artist and album pages, and a profile with your top artists and songs.
+- Make and edit playlists. Rustify tells you when a song is already in one.
+- Reorder the queue, or move the music to your phone or a speaker.
+- Start and join Jams.
+- A small player that stays on top of other windows and opens when you point at it.
+- Keyboard shortcuts for almost everything, a tray icon and song notifications.
+- Updates with one click.
 
 | | |
 |---|---|
@@ -11,39 +56,7 @@ browser inside. You need Spotify Premium.
 | ![Search](docs/media/search.gif) | ![Devices and likes](docs/media/devices.gif) |
 | ![Right-click menu with keys](docs/media/menu.gif) | |
 
-## What it does
-
-- Plays songs, albums, playlists and Liked Songs, and keeps going with similar songs at the end.
-- Shows your library, search, artist and album pages, podcasts, and a profile page with your top artists and songs.
-- Creates and edits playlists, and tells you when a song is already in one.
-- Lets you reorder the queue, and move playback to your phone or a speaker.
-- Starts and joins Jams.
-- Has a keyboard shortcut for almost everything (Settings lists them), a tray icon and song notifications.
-- Effects and a 10-band equalizer that opens over any page (Windows).
-- Your own effects (Windows): save the equalizer as one or write a few lines of text, give it a key, and share it with a
-  code.
-- A small player that stays on top of other windows and opens when you point at it.
-- DJ decks (Windows): beat matching, loops, cue points, scratching, beat jumps, high, mid and low, a second output for
-  headphones, MIDI controllers, and keys you can change. They are off until you turn them on in Settings, because
-  Spotify's [developer policy](https://developer.spotify.com/policy) does not allow apps to mix songs. Use them at your
-  own risk.
-- DJ sets (Windows): put songs in a list and Rustify mixes them. Leave it on Auto, pick each transition, draw it, or write
-  it. Record a mix and play it again. A set is shared with a code you copy and paste.
-- Updates with one click.
-
 There are no lyrics yet, and search shows at most 10 results of each kind, which is Spotify's limit for personal apps.
-
-## Performance
-
-| Rustify 0.1.0 | Measured |
-|---|---|
-| Window opens in | 0.8 to 0.9 s |
-| Memory, home page, idle | 111 to 113 MB, plus 49 MB for Spotify's player |
-| CPU, idle | 0.3 % |
-| Program size | 22.7 MB, plus Spotify's player (10 MB download) |
-
-Measured on a Ryzen 5 5600X with Windows 11. The method, the limits of these numbers and what was improved are in
-[docs/performance.md](docs/performance.md).
 
 ## Install
 
@@ -82,6 +95,18 @@ If Rustify asks you to connect it, open Spotify on your phone, tap the speaker i
 
 **Want help from an AI?** Press **Set up with AI** in Rustify and paste the text into your assistant. It follows
 [AI_SETUP.md](AI_SETUP.md). Never paste your player key, password or Client Secret into a chat.
+
+## Performance
+
+| Rustify 0.1.0 | Measured |
+|---|---|
+| Window opens in | 0.8 to 0.9 s |
+| Memory, home page, idle | 111 to 113 MB, plus 49 MB for Spotify's player |
+| CPU, idle | 0.3 % |
+| Program size | 22.7 MB, plus Spotify's player (10 MB download) |
+
+Measured on a Ryzen 5 5600X with Windows 11. The method, the limits of these numbers and what was improved are in
+[docs/performance.md](docs/performance.md).
 
 ## Good to know
 
