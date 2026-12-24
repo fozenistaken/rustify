@@ -4,7 +4,7 @@
 
 # Rustify
 
-**A small, fast Spotify app for Windows and Mac. On Windows it has DJ decks.**
+**A small, fast Spotify app for Windows and Mac, with DJ decks.**
 
 [**Download for Windows**](https://github.com/fozenistaken/rustify/releases/latest/download/Rustify-Setup.exe) ·
 [**Download for Mac**](https://github.com/fozenistaken/rustify/releases/latest/download/Rustify.dmg) ·
@@ -19,10 +19,11 @@ One native program written in Rust, with no browser inside. It is free and open 
 
 ## Mix your music
 
-*Windows only for now.*
+*On a Mac this needs macOS 14.2 or newer. It is new there and has not been tried on a real Mac yet: tell us how it goes.*
 
 **Decks.** Two turntables that match the beat for you. Loop, scratch, set cue points, jump by beats, cut the bass and slide
-from one song to the next, with the mouse, the keyboard or a MIDI controller. Listen ahead on headphones.
+from one song to the next, with the mouse, the keyboard or a MIDI controller. Listen ahead on headphones. Load the first
+song before you play it, and each next song loads whole while the current one plays.
 
 **Sets.** Put songs in a list and Rustify mixes them. Leave it on Auto, pick each transition, draw it, or write it. Record
 a mix and play it again. Send a set to a friend as a code.
