@@ -1,15 +1,14 @@
-**New in 0.2.2**
+**New in 0.2.3**
 
-- **Songs that get stuck:** when a song hangs while loading, stops halfway or stays at its end for 12 seconds, Rustify
-  restarts its player and goes on with the same song, or with the next one if it had ended. It does this at most once every
-  10 minutes.
-- If that does not help, Rustify tells you that Spotify is not sending the song, instead of showing a player that stands
-  still. That happened to many people during the Spotify outage of 24 December.
-- During a Jam or on the decks it only tells you, so nothing you are mixing is interrupted.
+- **Smooth scrolling:** the mouse wheel now glides instead of jumping. Before, one step moved a song list by exactly one
+  row, so an album with a single cover looked as if it stood still.
+- **A scrollbar** on song lists and pages, which you can drag.
+- Long album and playlist titles wrap at the top of a scrolled list instead of running off the edge.
+- A page opens at its top, not where you had scrolled the last one.
 
-The restart is new and has had little use with real songs so far. If it does something odd, tell us.
+On the DJ page the wheel still turns the controls.
 
-**Install or update.** It needs Spotify Premium. From 0.2.0 or 0.2.1 on Windows, press **Update** at the top of
+**Install or update.** It needs Spotify Premium. From 0.2.0 or newer on Windows, press **Update** at the top of
 Rustify. Otherwise install over the old version; your settings and sign-in stay.
 
 - **Windows 10 or 11:** download `Rustify-Setup.exe` and open it.
