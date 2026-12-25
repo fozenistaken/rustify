@@ -60,6 +60,7 @@ pub mod hero;
 pub mod search;
 pub mod player_bar;
 pub mod shell;
+pub mod scroll;
 pub mod settings;
 mod pull;
 pub mod setup;

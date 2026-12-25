@@ -112,6 +112,10 @@ fn title_size(title: &str) -> f32 {
     }
 }
 
+fn fold_title_size(title: &str) -> f32 {
+    if title.chars().count() > 28 { 20. } else { 24. }
+}
+
 fn profile_header(me: &Me, playlists: usize, lib: Option<&Library>) -> Header {
     let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
     Header {
@@ -549,14 +553,17 @@ impl Shell {
             header
         };
         let top = self.list_scroll.logical_scroll_top();
-        let scrolled = top.item_ix > 0 || unpx(top.offset_in_item) > 8.;
+        if self.bar_held.get().is_none() {
+            self.folded = top.item_ix > 0 || unpx(top.offset_in_item) > 8.;
+        }
+        let scrolled = self.folded;
         let fold_cover = self.model.update(cx, |m, _| m.cover(page.header.image.as_deref()));
         let save = (!matches!(route, Route::Liked) && !mine).then(|| self.save_button(page.header.uri.clone(), false, cx));
         let shuffle_on = self.model.read(cx).playback.shuffle;
         let context_uri = page.header.uri.clone();
-        let actions = div()
+        let lead = div()
             .flex()
-            .flex_wrap()
+            .min_w_0()
             .items_center()
             .gap(px(16.))
             .child(self.play_button("page-play", page.header.uri.clone(), first, cx))
@@ -564,14 +571,24 @@ impl Shell {
                 d.child(super::menu::reveal(
                     div()
                         .flex()
+                        .min_w_0()
                         .items_center()
                         .gap(px(16.))
                         .children(fold_cover.map(|c| art(Some(c), px(40.), if page.header.round { px(20.) } else { px(8.) })))
-                        .child(label(page.header.title.clone(), 24., FontWeight::BOLD, theme::text())),
+                        .child(
+                            label(page.header.title.clone(), fold_title_size(&page.header.title), FontWeight::BOLD, theme::text())
+                                .min_w_0()
+                                .line_height(relative(1.15)),
+                        ),
                     "page-fold-title",
                     8.,
                 ))
-            })
+            });
+        let actions = div()
+            .flex()
+            .flex_grow(1.)
+            .items_center()
+            .gap(px(16.))
             .child(
                 div()
                     .id("page-shuffle")
@@ -693,9 +710,9 @@ impl Shell {
                         el.h(h.max(px(0.))).mb(px(-16. * (1. - k))).opacity(k)
                     }),
             )
-            .child(actions)
+            .child(div().flex().flex_wrap().items_center().gap(px(16.)).child(lead).child(actions))
             .child(columns)
-            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(list).child(super::library::rims(10., 0., 0., theme::panel())))
+            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(list).child(super::library::rims(10., 0., 0., theme::panel())).child(super::scroll::bar(self.list_scroll.clone(), self.bar_held.clone()).right(px(-18.)).top_0().bottom_0()))
             .into_any_element()
     }
 
@@ -716,11 +733,12 @@ impl Shell {
             if self.view.starts_with(&self.list_view) {
                 let end = old + self.list_gone.len();
                 self.list_scroll.splice(end..end, new - old);
+                let _ = self.list_scroll.clone().with_uniform_item_height(px(ROW_H));
             } else if self.list_view.starts_with(&self.view) && self.list_gone.len() == 0 {
                 self.list_scroll.splice(new..old, 0);
             } else {
                 self.list_gone.clear();
-                self.list_scroll.reset(new);
+                self.list_scroll.reset_with_uniform_height(new, px(ROW_H));
             }
             self.list_view = self.view.clone();
         }

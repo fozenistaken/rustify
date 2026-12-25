@@ -159,6 +159,10 @@ pub struct Shell {
     pub(super) lib_filter: LibFilter,
     pub(super) sort: Sort,
     pub(super) list_scroll: gpui::ListState,
+    pub(super) folded: bool,
+    main_scroll: gpui::ScrollHandle,
+    wheel: super::scroll::Wheel,
+    pub(super) bar_held: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
     pub(super) list_view: Rc<Vec<usize>>,
     pub(super) list_gone: super::leave::Leavings<(usize, crate::web_api::library::Track)>,
     pub(super) heroes: super::hero::Heroes,
@@ -388,6 +392,10 @@ impl Shell {
             lib_filter: LibFilter::default(),
             sort: Sort::default(),
             list_scroll: gpui::ListState::new(0, gpui::ListAlignment::Top, px(600.)),
+            folded: false,
+            main_scroll: gpui::ScrollHandle::new(),
+            wheel: Default::default(),
+            bar_held: Rc::default(),
             list_view: Rc::default(),
             list_gone: Default::default(),
             grid_at: Rc::default(),
@@ -549,6 +557,8 @@ impl Shell {
         self.menu = None;
         self.filter.update(cx, |f, cx| f.set_text("", cx));
         self.list_scroll.reset(0);
+        self.main_scroll.set_offset(gpui::Point::default());
+        self.wheel.stop();
         self.list_view = Rc::default();
         self.list_gone.clear();
     }
@@ -934,7 +944,16 @@ impl Render for Shell {
                     .child(label(t, 13., FontWeight::NORMAL, theme::text()))
             }));
         main = if scrolls {
-            main.child(div().id("main-scroll").flex_1().min_h_0().overflow_y_scroll().child(content))
+            main.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().id("main-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.main_scroll).child(content))
+                    .child(super::scroll::bar(self.main_scroll.clone(), self.bar_held.clone()).right(px(6.)).top(px(20.)).bottom(px(20.))),
+            )
         } else {
             main.child(div().flex_1().min_h_0().flex().flex_col().child(content))
         };
@@ -982,7 +1001,7 @@ impl Render for Shell {
         })
         .absolute()
         .size_0();
-        let root = div().id("root").child(blur);
+        let root = div().id("root").child(blur).children((route_now != Route::Dj).then(|| self.wheel.catch()));
         self.shortcuts(root, cx)
             .size_full()
             .bg(theme::base())
