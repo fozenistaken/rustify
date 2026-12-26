@@ -486,12 +486,7 @@ impl Shell {
                 this.model.update(cx, |m, _| m.add_open = false);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &PlayPause, _, cx| {
-                this.player(cx, |m| {
-                    m.toggle_play();
-                    Vec::new()
-                })
-            }))
+            .on_action(cx.listener(|this, _: &PlayPause, _, cx| this.toggle_play(cx)))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.player(cx, |m| {
                 m.skip_next();
                 Vec::new()
@@ -627,6 +622,13 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    pub(super) fn toggle_play(&self, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            m.toggle_play();
+            cx.notify();
+        });
     }
 
     pub(super) fn play(&self, context: Option<String>, uris: Vec<String>, track: String, cx: &mut Context<Self>) {

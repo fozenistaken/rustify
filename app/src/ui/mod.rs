@@ -404,6 +404,9 @@ impl Model {
             let changed = p.item.as_ref().map(|i| &i.uri) != r.item.as_ref().map(|i| &i.uri);
             p.status = r.status;
             p.item = r.item.clone();
+            if p.context.as_ref().map(|c| &c.uri) != r.context.as_ref().map(|c| &c.uri) {
+                p.context = r.context.clone();
+            }
             p.position = Position { timestamp_ms: now_ms(), ..r.position };
             p.shuffle = r.options.shuffle;
             p.repeat = r.options.repeat;
@@ -648,6 +651,10 @@ impl Model {
                 self.request(Request::LoadHome);
             }
         }
+    }
+
+    pub fn plays_from(&self, list: &str) -> bool {
+        self.dj.is_none() && self.playback.plays_from(list)
     }
 
     pub fn context_name(&self) -> Option<String> {
@@ -1050,6 +1057,7 @@ impl Popover {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::{Entity, Status};
 
     fn lib(uris: &[&str]) -> Library {
         Library { playlists: uris.iter().map(|u| Card { uri: (*u).into(), ..Default::default() }).collect(), ..Default::default() }
@@ -1088,6 +1096,44 @@ mod tests {
         assert!(!m.in_playlist("p:mine", "t:b"));
         m.toggle_in_playlist("p:mine", "Mine", "t:a");
         assert!(!m.in_playlist("p:mine", "t:a"));
+    }
+
+    #[test]
+    fn a_list_stays_the_one_that_plays_while_it_is_paused() {
+        let (tx, rx) = async_channel::unbounded();
+        let mut m = Model::new(tx);
+        m.playback.is_active = true;
+        m.playback.status = Status::Playing;
+        m.playback.context = Some(Entity::named("spotify:playlist:p", "P"));
+        assert!(m.plays_from("spotify:playlist:p") && m.playback.playing());
+        assert!(!m.plays_from("spotify:playlist:q"));
+        m.toggle_play();
+        assert!(matches!(rx.try_recv(), Ok(Request::Player(Command::Pause))));
+        assert!(m.plays_from("spotify:playlist:p") && !m.playback.playing(), "a paused list goes on where it was");
+        m.toggle_play();
+        assert!(matches!(rx.try_recv(), Ok(Request::Player(Command::Play { uri: None }))));
+    }
+
+    #[test]
+    fn a_list_played_on_another_device_replaces_the_one_before() {
+        let (tx, _rx) = async_channel::unbounded();
+        let mut m = Model::new(tx);
+        let on_phone = |context: Option<Entity>| Remote {
+            device: "Phone".into(),
+            status: Status::Playing,
+            item: None,
+            context,
+            position: Position::default(),
+            volume: None,
+            options: Default::default(),
+        };
+        m.playback.context = Some(Entity::named("spotify:playlist:p", "P"));
+        m.apply_remote(Some(on_phone(Some(Entity::named("spotify:playlist:p", "")))));
+        assert_eq!(m.context_name().as_deref(), Some("P"), "the name stays when only the device changed");
+        m.apply_remote(Some(on_phone(Some(Entity::named("spotify:playlist:q", "")))));
+        assert!(m.plays_from("spotify:playlist:q") && !m.plays_from("spotify:playlist:p"));
+        m.apply_remote(Some(on_phone(None)));
+        assert!(!m.plays_from("spotify:playlist:q"));
     }
 
     fn songs_page(uris: &[&str], meta: &str, complete: bool) -> PageData {

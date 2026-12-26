@@ -357,10 +357,7 @@ impl Shell {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if playing {
-                    this.model.update(cx, |m, cx| {
-                        m.toggle_play();
-                        cx.notify();
-                    });
+                    this.toggle_play(cx);
                 } else {
                     this.play(None, uris.as_ref().clone(), uri.clone(), cx);
                 }
@@ -444,6 +441,10 @@ impl Shell {
     }
 
     fn play_button(&self, id: &'static str, context: String, first: String, cx: &mut Context<Self>) -> impl IntoElement {
+        let running = {
+            let m = self.model.read(cx);
+            m.plays_from(&context) && m.playback.playing()
+        };
         div()
             .id(id)
             .size(px(52.))
@@ -454,8 +455,14 @@ impl Shell {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(icon("play", 22., theme::on_accent()))
-            .on_click(cx.listener(move |this, _, _, cx| this.play(Some(context.clone()), Vec::new(), first.clone(), cx)))
+            .child(icon(if running { "pause" } else { "play" }, 22., theme::on_accent()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.model.read(cx).plays_from(&context) {
+                    this.toggle_play(cx);
+                } else {
+                    this.play(Some(context.clone()), Vec::new(), first.clone(), cx);
+                }
+            }))
     }
 
     fn save_button(&self, uri: String, artist: bool, cx: &mut Context<Self>) -> AnyElement {
