@@ -129,6 +129,7 @@ fn open(model: &Entity<Model>, cx: &mut App) -> Task<gpui::Result<WindowHandle<O
         is_minimizable: false,
         display_id: displays.iter().find(|d| d.bounds().contains(&bounds.center())).map(|d| d.id()),
         window_background: WindowBackgroundAppearance::Transparent,
+        inactive_frame_interval: None,
         ..Default::default()
     };
     let model = model.clone();
