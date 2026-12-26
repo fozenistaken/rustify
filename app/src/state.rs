@@ -1,3 +1,4 @@
+use crate::nav::Route;
 use crate::player::{Command, Entity, Event, Health, Position, QueueEntry, Repeat, Status};
 
 #[derive(Debug, Clone)]
@@ -43,6 +44,12 @@ impl Default for Playback {
     }
 }
 
+const MADE_BY_SPOTIFY: &str = "spotify:playlist:37i9dQZF1";
+
+fn is_liked(list: &Entity) -> bool {
+    Route::from_uri(&list.uri) == Some(Route::Liked) || (list.uri.starts_with(MADE_BY_SPOTIFY) && list.name() == "Liked Songs")
+}
+
 fn volume_u8(v: f64) -> u8 {
     v.round().clamp(0.0, 100.0) as u8
 }
@@ -68,6 +75,11 @@ impl Playback {
 
     pub fn playing(&self) -> bool {
         matches!(self.status, Status::Playing | Status::Buffering)
+    }
+
+    pub fn plays_from(&self, list: &str) -> bool {
+        let liked = Route::from_uri(list) == Some(Route::Liked);
+        self.status != Status::Idle && self.context.as_ref().is_some_and(|c| !c.uri.is_empty() && (c.uri == list || (liked && is_liked(c))))
     }
 
     pub fn apply(&mut self, ev: Event) -> bool {
@@ -191,6 +203,20 @@ mod tests {
         assert_eq!(p.item.as_ref().unwrap().name(), "Nterini 2.0");
         assert_eq!(p.volume, 40);
         assert_eq!(p.saved, None);
+    }
+
+    #[test]
+    fn a_list_is_known_by_its_uri_and_liked_songs_by_every_uri_spotify_gives_it() {
+        let from = |uri: &str, name: &str| Playback { status: Status::Paused, context: Some(Entity::named(uri, name)), ..Default::default() };
+        let (liked, mix) = ("spotify:user:me:collection", "spotify:playlist:37i9dQZF1Fabc");
+        assert!(from("spotify:playlist:p", "P").plays_from("spotify:playlist:p"));
+        assert!(!from("spotify:playlist:p", "P").plays_from("spotify:playlist:q"));
+        assert!(from(liked, "").plays_from(liked));
+        assert!(from(mix, "Liked Songs").plays_from(liked));
+        assert!(!from(mix, "Your Top Songs").plays_from(liked));
+        assert!(!from("spotify:playlist:mine", "Liked Songs").plays_from(liked), "a playlist somebody gave that name");
+        assert!(!Playback { status: Status::Idle, ..from(liked, "") }.plays_from(liked));
+        assert!(!Playback::default().plays_from(""));
     }
 
     #[test]

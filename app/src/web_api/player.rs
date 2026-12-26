@@ -21,6 +21,7 @@ pub struct Remote {
     pub device: String,
     pub status: Status,
     pub item: Option<Entity>,
+    pub context: Option<Entity>,
     pub position: Position,
     pub volume: Option<u8>,
     pub options: Options,
@@ -90,14 +91,8 @@ struct RState {
     repeat_state: String,
     #[serde(default)]
     item: Option<RItem>,
-}
-
-fn named(uri: &str, name: &str) -> Entity {
-    Entity {
-        uri: uri.to_owned(),
-        decorations: Decorations { identity: Some(Identity { name: name.to_owned() }), ..Default::default() },
-        ..Default::default()
-    }
+    #[serde(default)]
+    context: Option<RRef>,
 }
 
 fn entity(i: RItem) -> Entity {
@@ -113,8 +108,8 @@ fn entity(i: RItem) -> Entity {
         decorations: Decorations {
             identity: Some(Identity { name: i.name }),
             visual_identity: Some(VisualIdentity { cover: covers }),
-            creators: i.artists.iter().map(|a| Related { entity: Some(named(&a.uri, &a.name)) }).collect(),
-            parent: parent.map(|p| Box::new(Related { entity: Some(named(&p.uri, &p.name)) })),
+            creators: i.artists.iter().map(|a| Related { entity: Some(Entity::named(&a.uri, &a.name)) }).collect(),
+            parent: parent.map(|p| Box::new(Related { entity: Some(Entity::named(&p.uri, &p.name)) })),
             playback: Some(EntityPlayback { duration_ms: i.duration_ms }),
         },
     }
@@ -130,6 +125,7 @@ fn remote(s: RState) -> Remote {
         device: s.device.name,
         status: if s.is_playing { Status::Playing } else { Status::Paused },
         item: s.item.map(entity),
+        context: s.context.map(|c| Entity::named(&c.uri, &c.name)),
         position: Position { position_ms: s.progress_ms.unwrap_or(0.0), timestamp_ms: s.timestamp, speed: 1.0 },
         volume: s.device.volume_percent,
         options: Options { shuffle: s.shuffle_state, repeat },
@@ -200,12 +196,14 @@ mod tests {
         let s: RState = serde_json::from_str(
             r#"{"device":{"id":"d","name":"Phone","type":"Smartphone","is_active":true,"volume_percent":70},
                 "is_playing":true,"progress_ms":5000,"timestamp":1,"shuffle_state":true,"repeat_state":"track",
+                "context":{"uri":"spotify:playlist:p","type":"playlist"},
                 "item":{"uri":"spotify:track:t","name":"T","duration_ms":200000,
                   "artists":[{"uri":"spotify:artist:a","name":"A"}],
                   "album":{"uri":"spotify:album:b","name":"B","images":[{"url":"big","width":640},{"url":"small","width":64}]}}}"#,
         )
         .unwrap();
         let r = remote(s);
+        assert_eq!(r.context.unwrap().uri, "spotify:playlist:p");
         let item = r.item.unwrap();
         assert_eq!((r.device.as_str(), r.status, r.volume, r.options.repeat), ("Phone", Status::Playing, Some(70), Repeat::Track));
         assert_eq!((item.name(), item.artists().as_str(), item.duration_ms()), ("T", "A", 200000.0));

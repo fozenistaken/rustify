@@ -580,6 +580,7 @@ mod tests {
             device: "Phone".into(),
             status,
             item: Some(item),
+            context: None,
             position: Position { position_ms: at_ms, timestamp_ms: 0., speed: 1. },
             volume: None,
             options: Default::default(),

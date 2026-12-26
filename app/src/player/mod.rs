@@ -134,6 +134,14 @@ pub struct Entity {
 }
 
 impl Entity {
+    pub fn named(uri: &str, name: &str) -> Self {
+        Self {
+            uri: uri.to_owned(),
+            decorations: Decorations { identity: Some(Identity { name: name.to_owned() }), ..Default::default() },
+            ..Default::default()
+        }
+    }
+
     pub fn name(&self) -> &str {
         self.decorations.identity.as_ref().map_or("", |i| i.name.as_str())
     }
